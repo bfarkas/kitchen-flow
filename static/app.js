@@ -5,7 +5,7 @@ const ICONS = {
   pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', bag: 'M5 8h14l-1 13H6zM9 10V6a3 3 0 0 1 6 0v4', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', week: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
 };
 const app = document.getElementById('app');
-const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, bought: null, busy: false, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
+const ui = { paste: '', delivery: null, data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, bought: null, busy: false, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
@@ -63,7 +63,7 @@ function column(place) {
 
 const toast = (cls) => !ui.toast ? '' : `<div class="toast ${cls}"><p>${esc(ui.toast.text)}</p>
   ${ui.sheet === 'add' && ui.toast.entry ? btn('change', 'Change', '') : ''}${ui.toast.log ? btn('undo', 'Undo', '', `data-log="${ui.toast.log}"`) : ''}${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>`;
-const sheet = (label, close, body, tall = '') => `<div class="shade"><div class="sheet ${tall}" role="dialog" aria-modal="true" aria-label="${label}">
+const sheet = (label, close, body, tall = '') => `<div class="shade"><div class="sheet ${tall}" data-scroll="sheet:${label}" role="dialog" aria-modal="true" aria-label="${label}">
   <header><h2>${label}</h2>${btn('close', close)}</header>${ui.error ? `<div class="ask" role="alert">${esc(ui.error)}</div>` : ''}${body}</div></div>`;
 
 function hitList() {
@@ -172,11 +172,37 @@ async function openAway() {
   if (ui.sheet === 'away') render();
 }
 
+// Paste a SoLaWi delivery: read the text, check every item, save all at once.
+function deliverySheet() {
+  const d = ui.delivery;
+  if (!d) {
+    return sheet('SoLaWi delivery', 'Cancel', `<label for="paste">Paste the delivery text</label><textarea id="paste" rows="8">${esc(ui.paste)}</textarea>
+      ${btn('readDelivery', 'Read it', 'btn main wide', 'style="margin-top:14px"')}`, 'tall');
+  }
+  const opt = (value, text, sel) => `<option value="${esc(value)}"${value === sel ? ' selected' : ''}>${esc(text)}</option>`;
+  const rows = d.items.map((x, i) => {
+    const on = (key) => `data-item="${i}" data-key="${key}"`;
+    const seg = (value, text) => btn('keep', text, 'btn' + (x.keep === value ? ' sel' : ''), `data-i="${i}" data-value="${value}" aria-pressed="${x.keep === value}"`);
+    return `<div class="item" role="group" aria-label="${esc(x.text)}"><b>${esc(x.text)}</b>
+      ${x.known ? '' : '<p>Not recognised. Add it as a new food (you can correct the name), or leave it out.</p>'}${x.either ? '<p>The text says “or”. Leave out what did not come.</p>' : ''}
+      <div class="seg">${seg(true, 'Add')}${seg(false, 'Leave out')}</div>
+      ${x.keep === false ? '' : `<input ${on('name')} aria-label="Food" value="${esc(x.name)}">
+      <div class="trio"><input ${on('amount')} aria-label="Amount" type="number" inputmode="decimal" min="0" step="any" value="${esc(x.amount)}">
+      <select ${on('unit')} aria-label="Unit">${[...new Set([...ui.data.units, x.unit])].map((u) => opt(u, u, x.unit)).join('')}</select>
+      <select ${on('place')} aria-label="Place">${d.places.map((p) => opt(p, PLACES[p], x.place)).join('')}</select></div>
+      ${x.guessed ? '<small>The amount is a guess.</small>' : ''}`}</div>`;
+  }).join('');
+  const open = d.items.filter((x) => x.keep === null).length;
+  const count = d.items.filter((x) => x.keep).length;
+  return sheet('Check the delivery', 'Cancel', `${rows}<div class="save">${btn('saveDelivery', open ? `Decide ${open} more` : `Add ${count} to stock`, 'btn main wide', open || !count ? 'data-off' : '')}</div>`, 'tall');
+}
+
 function sheets() {
+  if (ui.sheet === 'delivery') return deliverySheet();
   if (ui.sheet === 'away') return awaySheet();
   if (ui.sheet === 'week') return weekSheet();
   if (ui.sheet === 'cook') return cookSheet();
-  if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}">${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
+  if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}">${btn('openDelivery', 'Paste a SoLaWi delivery', 'btn wide', 'style="margin-top:8px"')}${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
   if (ui.sheet === 'edit') return editSheet();
   if (ui.sheet === 'log') {
     const log = ui.data.log.map((l) => `<div class="hit" style="min-height:60px;border-bottom:1px solid #d3d9e0"><span>${esc(l.text)}<small>${nice(l.time.slice(0, 10))}, ${l.time.slice(11, 16)}</small></span>${btn('undo', 'Undo', 'btn', `data-log="${l.id}"`)}</div>`).join('');
@@ -274,6 +300,19 @@ app.addEventListener('click', (ev) => {
   if (act === 'openAway') return openAway();
   if (act === 'putAway') return write('/api/putaway', { items: ui.bought.filter((i) => i.on) }, () => { setTimeout(openAway); });
   if (act === 'shopping') return write('/api/shopping', { start: ui.start });
+  if (act === 'readDelivery') {
+    return write('/api/delivery/read', { text: ui.paste }, (d) => {
+      // unknown items wait for a decision
+      ui.delivery = { places: d.places, items: d.items.map((x) => { const shown = (ui.lang === 'de' && x.de) || x.food; return { ...x, name: shown, was: shown, keep: x.known ? true : null }; }) };
+      ui.toast = null;
+    });
+  }
+  if (act === 'saveDelivery') {
+    if ('off' in b.dataset) return;
+    // a changed name means another food
+    const items = ui.delivery.items.filter((x) => x.keep).map((x) => ({ text: x.text, name: x.name, food_id: x.name === x.was ? x.food_id : null, amount: x.amount, unit: x.unit, place: x.place, guessed: x.guessed }));
+    return write('/api/delivery/save', { items }, () => { ui.sheet = null; ui.delivery = null; ui.paste = ''; });
+  }
   if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added);
   if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added);
   if (act === 'tick') return write('/api/add', { name, place: 'pantry', basic: true });
@@ -300,6 +339,8 @@ app.addEventListener('click', (ev) => {
   else if (act === 'change') { const e = ui.data.entries.find((x) => x.id === ui.toast.entry); if (e) edit(e); }
   else if (act === 'set') ui.draft[field] = field === 'basic' ? value === 'true' : value;
   else if (act === 'log' || act === 'basics') { ui.sheet = act; ui.toast = null; }
+  else if (act === 'openDelivery') { ui.sheet = 'delivery'; ui.delivery = null; ui.toast = null; }
+  else if (act === 'keep') ui.delivery.items[+b.dataset.i].keep = value === 'true';
   else if (act === 'openAdd') { ui.sheet = 'add'; ui.q = ''; ui.hits = []; ui.toast = null; }
   render();
   if (act === 'openAdd') { document.getElementById('search').focus(); search(); }
@@ -312,6 +353,12 @@ app.addEventListener('input', (ev) => {
   if (away !== undefined) ui.bought[+away][key] = key === 'on' ? ev.target.checked : ev.target.value;
   else if (ev.target.id === 'search') { ui.q = ev.target.value; search(); }
   else if (ev.target.id === 'own') ui.own = ev.target.value;
+  else if (ev.target.id === 'paste') ui.paste = ev.target.value;
+  else if (ev.target.dataset.item) {
+    const x = ui.delivery.items[+ev.target.dataset.item];
+    x[key] = ev.target.value;
+    if (key === 'amount' || key === 'unit') x.guessed = false;
+  }
   else if (ev.target.dataset.use) ui.draft.amounts[ev.target.dataset.use] = ev.target.value;
   else if (ev.target.dataset.field) ui.draft[ev.target.dataset.field] = ev.target.value;
 });

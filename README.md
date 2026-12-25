@@ -24,6 +24,12 @@ Saving a week writes what it needs beyond the stock to Tandoor's shopping list, 
 out. The app only changes entries it wrote; entries added by hand stay. Tick items in Tandoor or kitshn,
 then "Put away" books them into stock with place and date filled in.
 
+## SoLaWi delivery
+
+Under "Add food", "Paste a SoLaWi delivery": paste the message, check each item, save. No AI. Names are matched in
+German and English, unknown ones wait for a decision, amounts the message does not name are marked as guesses, and
+one undo removes the whole delivery. The entries get a note starting with "SoLaWi", which the planner prefers.
+
 ## Run
 
     cp .env.example .env              # add the Tandoor token and your host name, then: chmod 600 .env

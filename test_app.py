@@ -199,6 +199,36 @@ class Stock(unittest.TestCase):
             server.server_close()
 
 
+class Delivery(unittest.TestCase):
+    TEXT = "Kartoffeln; Möhren (gewaschen); Wirsing; kleine Rote Bete und/oder Herbstrüben weiß/pink; rote Zwiebeln mit Grün; Schwarzkohl; Zuckerhut Salat; PakChoi"
+    setUp = Stock.setUp
+
+    def test_the_example_is_recognised_saved_and_undone_as_a_whole(self):
+        for i, name in enumerate(("potato", "carrot", "savoy cabbage", "beetroot", "Turnip", "red onion", "cavolo nero", "sugarloaf chicory", "pak choi"), 3):
+            self.t.foods[i] = {"id": i, "name": name}
+        items = app.read_delivery({"text": self.TEXT})["items"]
+        self.assertEqual([x["food_id"] for x in items], list(range(3, 12)))
+        self.assertTrue(all(x["known"] and x["guessed"] for x in items))
+        self.assertEqual([x["either"] for x in items], [False] * 3 + [True, True] + [False] * 4)
+        done = app.save_delivery({"items": items})
+        self.assertEqual(len(self.t.entries), 9)
+        self.assertTrue(all(e["note"].startswith("SoLaWi; amount guessed") for e in self.t.entries.values()))
+        half = app.book({"id": min(self.t.entries), "action": "half"})
+        with self.assertRaises(app.Refused):
+            app.undo({"log": done["log"]})
+        app.undo({"log": half["log"]})
+        app.undo({"log": done["log"]})
+        self.assertEqual((self.t.entries, app.state()["log"]), ({}, []))
+
+    def test_unknown_items_amounts_and_no_half_checked_save(self):
+        items = app.read_delivery({"text": "- 1,5 kg Schinken\n- Blubbergemüse\n2 Bund flour"})["items"]
+        self.assertEqual([(x["known"], x["amount"], x["unit"], x["guessed"]) for x in items],
+                         [(True, 1500.0, "g", False), (False, 1, "piece", True), (True, 2.0, "piece", False)])
+        with self.assertRaises(app.Refused):
+            app.save_delivery({"items": [items[0], {**items[1], "amount": "x"}]})
+        self.assertEqual(self.t.entries, {})
+
+
 class Cooked(unittest.TestCase):
     """A planned meal for two: 300 g ham, one stand-in (red onion for onion), a side of potato."""
     def setUp(self):

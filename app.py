@@ -2,7 +2,7 @@
 import datetime as dt, json, os, sqlite3, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import names, planner, shop, week
+import delivery, names, planner, shop, week
 from week import Refused
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -516,6 +516,78 @@ def add(req):
     return record(journal(), e["id"], text, None, snapshot(e))
 
 
+def read_delivery(req):
+    """What a pasted delivery message would add. Writes nothing."""
+    locs, entries = locations(), pages(ENTRIES + "?empty=true")
+    stocked, used = last_time(entries, config()), {e["food"]["id"] for e in entries}
+    foods, found = all_foods(), {}
+    for f in sorted(foods, key=preference(used)):
+        found.setdefault(names.key(f), f)
+    items = delivery.read(str(req.get("text") or ""), foods)
+    if not items:
+        raise Refused("No food found in that text")
+    for item in items:
+        key, food = item.pop("key"), None
+        item["known"] = bool(key)
+        if key:
+            food = found.get(key)
+            item.update(named(food or {"name": key}))
+        else:
+            item.update(food=item["name"], de=item["name"])
+        item["food_id"] = food["id"] if food else None
+        item["place"] = stocked[food["id"]]["place"] if food and food["id"] in stocked else "fridge"
+    return {"items": items, "places": sorted({kind(l) for l in locs})}
+
+
+def save_delivery(req):
+    """Every item becomes its own stock entry; the journal keeps them together, so one undo removes all."""
+    cfg, items = config(), req["items"]
+    if not 0 < len(items) <= 60:
+        raise Refused("Nothing to add")
+    used = {e["food"]["id"] for e in pages(ENTRIES + "?empty=true")}
+    FOODS["list"] = []  # some may be new since the list was read
+    ready = []
+    for item in items:  # check everything before the first write
+        if item.get("food_id"):
+            food = api("GET", f"/api/food/{int(item['food_id'])}/")
+        else:
+            name = str(item.get("name") or "").strip()[:128]
+            if not name:
+                raise Refused("The food needs a name")
+            same_name = [f for f in all_foods() if names.key(f) == names.canon(name) or f["name"].lower() == name.lower()]
+            food = min(same_name, key=preference(used), default={"name": name})
+        data = fields({"place": item["place"], "amount": item["amount"], "unit": item["unit"]}, None)
+        if not data["amount"]:
+            raise Refused("The amount must be more than zero")
+        days = cfg.get("freezer_days", 90) if item["place"] == "freezer" else cfg["shelf_days"].get(names.key(food))
+        note = "SoLaWi; " + ("amount guessed; " if item.get("guessed") else "") + str(item.get("text") or "")[:80]
+        data.update(expires=(today() + dt.timedelta(days=days)).isoformat() if days else None, note=note, unit=data["unit"] or unit("package"))
+        ready.append({**data, "food": {k: food[k] for k in ("id", "name", "plural_name") if k in food}})
+    FOODS["list"] = []
+    db, added = journal(), []
+    log = record(db, 0, "SoLaWi delivery", None, {"added": added})["log"]  # entry 0: a whole delivery
+    for data in ready:
+        e = api("POST", ENTRIES, data)
+        added.append({"entry": e["id"], "snapshot": snapshot(e)})
+        text = f"SoLaWi delivery, {len(added)} item{'s' if len(added) > 1 else ''} added"
+        db.execute("UPDATE log SET text = ?, after = ? WHERE id = ?", (text, json.dumps({"added": added}), log))
+        db.commit()
+    return {"log": log, "text": text}
+
+
+def undo_delivery(db, log):
+    added = json.loads(db.execute("SELECT after FROM log WHERE id = ?", (log,)).fetchone()[0])["added"]
+    there = [(a, current(a["entry"])) for a in added]
+    if any(now and not same(now, a["snapshot"]) for a, now in there):
+        raise Refused("Something from this delivery was changed since. Undo those changes first")
+    for a, now in there:
+        if now:
+            api("DELETE", f"{ENTRIES}{a['entry']}/")
+        db.execute("UPDATE log SET undone = 1 WHERE entry = ?", (a["entry"],))
+    db.execute("UPDATE log SET undone = 1 WHERE id = ?", (log,))
+    db.commit()
+
+
 def undo(req):
     """One booking, or several at once as "3,4,5" (a whole Put away)."""
     ids = sorted((int(i) for i in str(req["log"]).split(",")), reverse=True)
@@ -529,6 +601,9 @@ def undo_one(log_id):
     if not row:
         raise Refused("That change is already undone")
     entry, text, before = row
+    if entry == 0:
+        undo_delivery(db, log_id)
+        return {"text": "Undone: " + text}
     if entry < 0:
         uncook(db, log_id, -entry, meal_record(db, -entry)[1])
         return {"text": "Undone: " + text}
@@ -559,6 +634,7 @@ def saved(req):
 
 
 WRITES = {"/api/book": book, "/api/add": add, "/api/undo": undo, "/api/cook": cook, "/api/putaway": put_away,
+          "/api/delivery/read": read_delivery, "/api/delivery/save": save_delivery,
           "/api/shopping": lambda req: shopping(config(), week.date(req)), "/api/save": saved,
           **{f"/api/{f.__name__}": (lambda req, f=f: f(config(), req)) for f in (week.plan, week.swap, week.discard, week.mark)}}
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
@@ -629,7 +705,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def locked():
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= (65536 if self.path == "/api/putaway" else 4096):
+            if not 0 < size <= (65536 if self.path in ("/api/putaway", "/api/delivery/read", "/api/delivery/save") else 4096):
                 raise ValueError
             req = json.loads(self.rfile.read(size))
             with LOCK:

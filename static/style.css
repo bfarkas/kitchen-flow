@@ -115,3 +115,9 @@ a{color:#10243a}a:hover{color:#1d4b78}
 .three select{flex:1}
 .sheet .three input{width:110px}
 .away .tick b,.away .tick i{display:block}
+.sheet textarea{width:100%;border:2px solid #6b7a8a;border-radius:10px;padding:10px 12px;font:inherit;font-size:18px;color:inherit}
+.item{border-top:1px solid #d3d9e0;margin-top:14px;padding-top:8px;display:grid;gap:6px}
+.item p{margin:0}
+.app .item .seg .btn.sel{background:var(--ink);color:#fff}
+.trio{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+.app .btn[data-off]{opacity:.5}
