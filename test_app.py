@@ -2,6 +2,8 @@
 import copy, datetime as dt, json, os, tempfile, threading, time, unittest, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer
 
+from zoneinfo import ZoneInfo
+
 import app, planner
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -45,6 +47,18 @@ class Fake:
                 return self.foods[int(parts[1])]
             q = urllib.parse.parse_qs(url.query)["query"][0].lower()
             return {"results": [f for f in self.foods.values() if q in f["name"]]}
+        if parts[0] == "meal-plan":
+            if method == "PATCH":
+                self.plan.update(body)
+            return copy.deepcopy(self.plan)
+        if parts[0] == "recipe":
+            return copy.deepcopy(self.recipe)
+        if parts[0] == "cook-log":
+            if method == "DELETE":
+                self.logs = [c for c in self.logs if c["id"] != int(parts[1])]
+            else:
+                self.logs.append({**body, "id": len(self.logs) + 1})
+            return None
         raise AssertionError(path)
 
     def pages(self, path):
@@ -54,6 +68,10 @@ class Fake:
             return self.units
         if "/food/" in path:
             return copy.deepcopy(list(self.foods.values()))
+        if "meal-plan" in path:
+            return [copy.deepcopy(self.plan)]
+        if "cook-log" in path:
+            return copy.deepcopy(self.logs)
         return copy.deepcopy(list(self.entries.values()))
 
 
@@ -61,6 +79,7 @@ class Stock(unittest.TestCase):
     def setUp(self):
         self.t = Fake()
         app.api, app.pages = self.t.api, self.t.pages
+        planner.api = self.t.api
         app.FOODS["list"] = []
         if os.path.exists(os.environ["JOURNAL"]):
             os.remove(os.environ["JOURNAL"])
@@ -178,6 +197,109 @@ class Stock(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class Cooked(unittest.TestCase):
+    """A planned meal for two: 300 g ham, one stand-in (red onion for onion), a side of potato."""
+    def setUp(self):
+        Stock.setUp(self)
+        t = self.t
+        t.foods.update({3: {"id": 3, "name": "red onion"}, 4: {"id": 4, "name": "potato"}})
+        self.ham_old = t.entry(1, 200, expires=(TODAY + dt.timedelta(days=1)).isoformat())
+        self.ham_new = t.entry(1, 500, expires=(TODAY + dt.timedelta(days=9)).isoformat())
+        self.onion = t.entry(3, 3, unit=1)
+        self.potato = t.entry(4, 100)
+        ing = lambda food, amount, unit: {"food": {"name": food}, "amount": amount, "unit": unit and {"name": unit}, "note": ""}
+        t.recipe = {"id": 7, "name": "Stew", "servings": 2, "working_time": 20, "waiting_time": 0, "keywords": [],
+                    "steps": [{"ingredients": [ing("ham", 300, "g"), ing("onion", 1, None), ing("salt", 1, "g"), ing("lime", 1, "piece")]}]}
+        noon = dt.datetime.combine(TODAY, dt.time(12), ZoneInfo("Europe/Berlin")).isoformat()
+        t.plan = {"id": 5, "recipe": {"id": 7, "name": "Stew"}, "servings": 2, "note": "[planner] score 1\n\nSide: potato 400 g",
+                  "from_date": noon, "meal_type": {"name": "Dinner"}}
+        t.logs = []
+
+    def amounts(self):
+        return [float(self.t.entries[i]["amount"]) for i in (self.ham_old, self.ham_new, self.onion, self.potato)]
+
+    def request(self, **change):
+        lines = app.meals_today()[0]["lines"]
+        return {"meal": 5, "amounts": {str(l["id"]): change.get(str(l["id"]), l["take"]) for l in lines}}
+
+    def test_cooking_takes_what_is_shown_once_and_undo_restores(self):
+        meal = app.meals_today()[0]
+        self.assertEqual([(l["id"], l["take"]) for l in meal["lines"]], [(self.ham_old, 200), (self.ham_new, 100), (self.onion, 1), (self.potato, 100)])
+        self.assertEqual(([m["food"] for m in meal["missing"]], meal["lines"][2]["for"]), (["lime"], "onion"))
+        req = self.request()
+        done = app.cook(req)
+        self.assertEqual(self.amounts(), [0, 400, 2, 0])
+        self.assertEqual((len(self.t.logs), self.t.plan["note"].split("\n")[0]), (1, "[cooked]"))
+        app.cook(req)  # second tap or second phone
+        self.assertEqual((self.amounts(), len(self.t.logs)), ([0, 400, 2, 0], 1))
+        self.assertTrue(app.meals_today()[0]["cooked"])
+        app.undo({"log": done["log"]})
+        self.assertEqual((self.amounts(), self.t.logs, self.t.plan["note"][:9]), ([200, 500, 3, 100], [], "[planner]"))
+        self.assertFalse(app.meals_today()[0]["cooked"])
+
+    def test_changed_amounts_never_go_below_zero(self):
+        app.cook(self.request(**{str(self.ham_new): 9999, str(self.onion): 0}))
+        self.assertEqual(self.amounts(), [0, 0, 3, 0])
+        with self.assertRaises(app.Refused):
+            app.undo({"log": 99})
+
+    def test_stock_that_changed_since_it_was_shown_is_not_booked(self):
+        req = self.request()
+        app.book({"id": self.ham_old, "action": "used"})
+        with self.assertRaises(app.Refused):
+            app.cook(req)
+        self.assertEqual(self.amounts(), [0, 500, 3, 100])
+
+    def test_trying_again_after_a_failure_does_not_deduct_twice(self):
+        req, real = self.request(), self.t.api
+        for fail in range(1, 7):  # note, four entries, cook log: break at each write, after Tandoor saved it
+            self.setUp()
+            req, real = self.request(), self.t.api
+            writes = []
+
+            def flaky(method, path, body=None):
+                out = real(method, path, body)
+                if method != "GET":
+                    writes.append(path)
+                    if len(writes) == fail:
+                        raise RuntimeError("connection lost")
+                return out
+
+            app.api = flaky
+            with self.assertRaises(RuntimeError):
+                app.cook(req)
+            self.assertTrue(app.meals_today()[0]["pending"], fail)
+            app.api = real
+            app.cook(req)
+            self.assertEqual((self.amounts(), len(self.t.logs)), ([0, 400, 2, 0], 1), fail)
+
+    def test_undo_of_a_half_saved_meal(self):
+        req, real = self.request(), self.t.api
+
+        def fails_on_second_entry(method, path, body=None):
+            if method == "PATCH" and path.endswith(f"/{self.ham_new}/"):
+                raise RuntimeError("Tandoor is down")
+            return real(method, path, body)
+
+        app.api = fails_on_second_entry
+        with self.assertRaises(RuntimeError):
+            app.cook(req)
+        app.api = real
+        self.assertEqual(self.amounts(), [0, 500, 3, 100])
+        app.undo({"log": app.meals_today()[0]["log"]})
+        self.assertEqual(self.amounts(), [200, 500, 3, 100])
+
+    def test_the_planner_does_not_take_a_cooked_meal_again(self):
+        app.cook(self.request())
+        byid = {7: planner.load_recipe(7)}
+        p = planner.Planner(app.config())
+        stock = planner.stock_from(p, self.t.pages("entry"), TODAY)
+        left = p.plan([], stock, [], [planner.fixed_meal(self.t.plan, byid)])[1]
+        self.assertEqual(left, stock)
+        self.t.plan["note"] = "Side: potato 400 g"
+        self.assertNotEqual(p.plan([], stock, [], [planner.fixed_meal(self.t.plan, byid)])[1], stock)
 
 
 if __name__ == "__main__":

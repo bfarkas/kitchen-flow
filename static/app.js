@@ -5,7 +5,7 @@ const ICONS = {
   pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', week: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
 };
 const app = document.getElementById('app');
-const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, busy: false, week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
+const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, busy: false, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
@@ -100,7 +100,7 @@ function stockCheck() {
 function mealCard(m, i) {
   const list = (label, items) => (items.length ? `<p><em>${label}</em> ${items.join(', ')}</p>` : '');
   const tag = (mark, text) => btn('mark', text, 'btn' + (m.mark === mark ? ' sel' : ''), `data-i="${i}" data-value="${mark}" aria-pressed="${m.mark === mark}"`);
-  return `<div class="meal"><small>${day(m.date)}, ${m.meal}${m.hand ? ', entered by hand' : ''}${m.new && m.recipe ? ', not saved' : ''}</small>
+  return `<div class="meal"><small>${day(m.date)}, ${m.meal}${m.cooked ? ', cooked' : m.hand ? ', entered by hand' : ''}${m.new && m.recipe ? ', not saved' : ''}</small>
     <b>${esc(m.name)}</b>${m.minutes ? `<small>${m.minutes} min</small>` : ''}
     ${list('Uses', m.uses.map(food))}${list('Side', m.side.map((f) => `${food(f)} ${f.grams} g`))}${list('Buy', m.buy.map(food))}
     <div class="marks">${m.hand ? '' : btn('swap', 'Swap', 'btn', `data-i="${i}" aria-label="Swap ${esc(m.name)}"`)}${m.recipe ? tag('yes', 'Would cook') + tag('no', 'Would not') : ''}</div></div>`;
@@ -134,8 +134,28 @@ async function week(path, body) {
   ui.busy = false; render();
 }
 
+function todayCards() {
+  return ui.meals.map((m) => `<div class="today"><span><b>${esc(m.name)}</b><small>${m.cooked ? 'Cooked today' : m.pending ? 'Saving was interrupted' : 'Planned today, ' + esc(m.type.toLowerCase())}</small></span>
+    ${!m.cooked ? btn('cook', m.pending ? 'Finish' : 'Cooked', 'btn main', `data-meal="${m.meal}"`) : m.log ? btn('undo', 'Undo', 'btn', `data-log="${m.log}"`) : ''}</div>`).join('');
+}
+
+function cookSheet() {
+  const m = ui.meals.find((x) => x.meal === ui.draft.meal);
+  if (!m || m.cooked) return '';
+  const lines = m.lines.map((l) => {
+    const small = [l.for ? 'instead of ' + l.for : '', l.recipe.length ? 'recipe: ' + l.recipe.join(' + ') : '', `${num(l.have)} ${l.unit || ''} in stock`].filter(Boolean).join(', ');
+    return `<div class="use"><label for="use${l.id}">${title(l)}<small>${esc(small)}</small></label>
+      <input id="use${l.id}" data-use="${l.id}" type="number" inputmode="decimal" min="0" max="${l.have}" step="any" value="${esc(ui.draft.amounts[l.id] ?? l.take)}"${m.pending ? ' disabled' : ''}><span>${esc(l.unit || '')}</span></div>`;
+  }).join('');
+  return sheet(esc(m.name), 'Cancel', `<div class="lab">Takes out of stock</div>${lines || '<p>Nothing from stock.</p>'}
+    ${m.missing.length ? `<p>Not in stock: ${esc(m.missing.map(first).join(', '))}.</p>` : ''}
+    ${btn('saveCook', m.pending ? 'Finish saving' : 'Save as cooked', 'btn main wide', 'style="margin-top:20px"')}
+    ${m.pending ? btn('undo', 'Undo what was saved', 'btn wide', `data-log="${m.log}"`) : ''}`);
+}
+
 function sheets() {
   if (ui.sheet === 'week') return weekSheet();
+  if (ui.sheet === 'cook') return cookSheet();
   if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}">${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
   if (ui.sheet === 'edit') return editSheet();
   if (ui.sheet === 'log') {
@@ -156,6 +176,7 @@ function render() {
     return;
   }
   app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('openWeek', 'Plan week', 'tool')}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
+    <div class="todays">${todayCards()}</div>
     <main class="cols">${Object.keys(PLACES).map(column).join('')}</main>
     <div aria-live="polite">${ui.sheet ? '' : (ui.error ? `<div class="toast page-toast" role="alert"><p>${esc(ui.error)}</p>${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>` : toast('page-toast'))}</div>
     <nav class="nav" aria-label="Places">${Object.entries(PLACES).map(([k, v]) => btn('tab', svg(k) + v, `tab ${k}${ui.place === k ? ' on' : ''}`, `data-place="${k}" aria-pressed="${ui.place === k}"`)).join('')}${btn('openWeek', svg('week') + 'Plan', 'tab')}${btn('openAdd', svg('plus') + 'Add', 'tab add')}</nav>
@@ -171,8 +192,15 @@ async function call(path, body) {
   return data;
 }
 
+// Today's meals come second: stock must show even when the meal plan does not.
+async function loadMeals() {
+  try { ui.meals = await call('/api/today'); } catch (e) { ui.meals = []; ui.error = ui.error || e.message; }
+}
+
 async function load() {
   try { ui.data = await call('/api/state'); } catch (e) { ui.error = e.message; }
+  render();
+  await loadMeals();
   render();
 }
 
@@ -185,6 +213,7 @@ async function write(path, body, after) {
     if (after) after(ui.toast);
   } catch (e) { ui.error = e.message; ui.toast = null; }
   try { ui.data = await call('/api/state'); } catch (e) { ui.error = ui.error || e.message; }
+  await loadMeals();
   ui.busy = false; render();
 }
 
@@ -213,10 +242,15 @@ function names() {
 app.addEventListener('click', (ev) => {
   const b = ev.target.closest('[data-act]');
   if (!b) return;
-  const { act, id, log, hit, name, place, field, value } = b.dataset;
+  const { act, id, log, hit, name, place, field, value, meal } = b.dataset;
   const added = (t) => { const e = t.entry; ui.q = ''; searching++; if (e) setTimeout(search); };
   if (['used', 'half', 'move', 'toss', 'good', 'have', 'low', 'out'].includes(act)) return write('/api/book', { id: +id, action: act });
-  if (act === 'undo') return write('/api/undo', { log: +log });
+  if (act === 'undo') return write('/api/undo', { log: +log }, () => { if (ui.sheet === 'cook') ui.sheet = null; });
+  if (act === 'saveCook') {
+    const m = ui.meals.find((x) => x.meal === ui.draft.meal);
+    const amounts = Object.fromEntries(m.lines.map((l) => [l.id, +(ui.draft.amounts[l.id] ?? l.take) || 0]));
+    return write('/api/cook', { meal: m.meal, amounts }, () => { ui.sheet = null; });
+  }
   if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added);
   if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added);
   if (act === 'tick') return write('/api/add', { name, place: 'pantry', basic: true });
@@ -238,6 +272,7 @@ app.addEventListener('click', (ev) => {
   else if (act === 'lang') { ui.lang = ui.lang === 'de' ? 'en' : 'de'; localStorage.setItem('lang', ui.lang); }
   else if (act === 'dismiss') ui.toast = null;
   else if (act === 'close') { ui.sheet = null; ui.toast = null; }
+  else if (act === 'cook') { ui.sheet = 'cook'; ui.toast = null; ui.draft = { meal: +meal, amounts: {} }; }
   else if (act === 'open') edit(ui.data.entries.find((e) => e.id === +id));
   else if (act === 'change') { const e = ui.data.entries.find((x) => x.id === ui.toast.entry); if (e) edit(e); }
   else if (act === 'set') ui.draft[field] = field === 'basic' ? value === 'true' : value;
@@ -252,6 +287,7 @@ app.addEventListener('change', (ev) => {
 app.addEventListener('input', (ev) => {
   if (ev.target.id === 'search') { ui.q = ev.target.value; search(); }
   else if (ev.target.id === 'own') ui.own = ev.target.value;
+  else if (ev.target.dataset.use) ui.draft.amounts[ev.target.dataset.use] = ev.target.value;
   else if (ev.target.dataset.field) ui.draft[ev.target.dataset.field] = ev.target.value;
 });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); } });

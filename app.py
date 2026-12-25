@@ -109,12 +109,176 @@ def view(e, cfg, fulls):
             "guessed": "guessed" in (e["note"] or "")}
 
 
+# --- Cooked meals ------------------------------------------------------------
+def uses(plan, cfg, inventory):
+    """What a planned meal takes from stock: a line per stock entry, and the foods that are not there."""
+    p, r = planner.Planner(cfg), planner.load_recipe(plan["recipe"]["id"])
+    portions = float(plan["servings"])
+    have, basics = {}, set()
+    for e in sorted(inventory, key=lambda e: (planner.best_before(e, cfg)[0], e["id"])):  # oldest date first
+        if planner.is_basic(e):
+            basics.add(names.key(e["food"]))
+        elif float(e["amount"]) > 0:
+            have.setdefault(names.key(e["food"]), []).append(e)
+    wanted = [(i["food"], i["amount"] * portions / r["servings"], i["unit"] or "piece") for i in r["ings"] if not i["optional"] and i["food"] not in p.staples]
+    wanted += [(f, g, "g") for f, g in planner.side_of(plan["note"]).items()]
+    lines, missing, left = {}, [], {}
+    for food, amount, u in wanted:
+        hit = next((f for f in [food] + cfg["stand_ins"].get(food, []) if any(left.get(e["id"], float(e["amount"])) > 0 for e in have.get(f, []))), None)
+        if not hit:
+            if food not in basics:
+                missing.append(named({"name": food}))
+            continue
+        asked = fmt(amount, u) if amount else ""
+        for e in have[hit]:
+            free = left.get(e["id"], float(e["amount"]))
+            if free <= 0:
+                continue
+            unit_ = (e["unit"] or {}).get("name") or "piece"
+            per, grams = p.grams(1, unit_, hit), p.grams(amount, u, food)
+            need = amount if unit_ == u else grams / per if grams and per else None
+            take = min(need or 0, free)  # 0: the units do not convert, the cook fills it in
+            left[e["id"]] = free - take
+            line = lines.setdefault(e["id"], {"id": e["id"], **named(e["food"]), "unit": (e["unit"] or {}).get("name"),
+                                              "have": round(float(e["amount"]), 4), "take": 0, "for": None if hit == food else food, "recipe": []})
+            line["take"] = round(line["take"] + take, 4)
+            line["recipe"] += [asked] if asked else []
+            if not need or need - take < 1e-6:
+                break
+            amount *= 1 - take / need
+    return list(lines.values()), missing
+
+
+def meal_record(db, meal):
+    """(journal id, record) of a meal that is booked or half booked. Meal rows have entry = -meal plan id."""
+    row = db.execute("SELECT id, after FROM log WHERE entry = ? AND undone = 0", (-meal,)).fetchone()
+    return (row[0], json.loads(row[1])) if row else (None, None)
+
+
+def current(entry):
+    try:
+        return snapshot(api("GET", f"{ENTRIES}{entry}/"))
+    except RuntimeError as e:
+        if "-> 404" in str(e):
+            return None
+        raise
+
+
+def cook_logs(rec, meal):
+    return [c for c in pages(f"/api/cook-log/?recipe={rec['recipe']}") if c["comment"] == f"Kitchen app, planned meal {meal}"]
+
+
+def meals_today():
+    cfg, db, day = config(), journal(), today()
+    around = f"/api/meal-plan/?from_date={day - dt.timedelta(days=1)}&to_date={day + dt.timedelta(days=1)}"
+    out, inventory = [], None
+    for plan in pages(around):
+        if not plan["recipe"] or planner.day_of(plan) != day:
+            continue
+        log, rec = meal_record(db, plan["id"])
+        meal = {"meal": plan["id"], "type": plan["meal_type"]["name"], "name": plan["recipe"]["name"], "log": log,
+                "cooked": rec["saved"] if rec else planner.is_cooked(plan), "pending": bool(rec) and not rec["saved"], "lines": [], "missing": []}
+        if meal["pending"]:
+            meal["lines"] = rec["shown"]
+        elif not meal["cooked"]:
+            inventory = inventory if inventory is not None else pages(ENTRIES + "?empty=true")
+            meal["lines"], meal["missing"] = uses(plan, cfg, inventory)
+        out.append(meal)
+    return out
+
+
+def new_record(meal, plan, amounts):
+    """Fix what will be booked before anything is written, so that trying again cannot deduct twice."""
+    inventory = pages(ENTRIES + "?empty=true")
+    shown = uses(plan, config(), inventory)[0]
+    asked = {int(k): float(v) for k, v in amounts.items()}
+    if set(asked) != {l["id"] for l in shown}:
+        raise Refused("Stock changed meanwhile. Check the amounts again")
+    lines = []
+    for line in shown:
+        take = asked[line["id"]]
+        if not 0 <= take < 1_000_000:
+            raise Refused("Amount is not valid")
+        before = snapshot(next(e for e in inventory if e["id"] == line["id"]))
+        line["take"] = round(min(take, before["amount"]), 4)  # never below zero
+        if line["take"]:
+            after = {**before, "amount": round(before["amount"] - line["take"], 4)}
+            lines.append({"entry": line["id"], "before": before, "after": after, "done": False})
+    return {"name": plan["recipe"]["name"], "recipe": plan["recipe"]["id"], "servings": float(plan["servings"]), "lines": lines, "shown": shown, "saved": False}
+
+
+def cook(req):
+    meal = int(req["meal"])
+    db = journal()
+    log, rec = meal_record(db, meal)
+    if rec and rec["saved"]:
+        return {"text": f"{rec['name']} is already marked cooked"}
+    plan = api("GET", f"/api/meal-plan/{meal}/")
+    if not rec:
+        if planner.is_cooked(plan):
+            return {"text": "This meal is already marked cooked"}
+        if not plan["recipe"]:
+            raise Refused("This meal has no recipe")
+        rec = new_record(meal, plan, req["amounts"])
+        log = record(db, -meal, f"{rec['name']} cooked", None, rec)["log"]
+
+    def keep():
+        db.execute("UPDATE log SET after = ? WHERE id = ?", (json.dumps(rec), log))
+        db.commit()
+
+    if not planner.is_cooked(plan):  # first, so the planner never replaces a half booked meal
+        api("PATCH", f"/api/meal-plan/{meal}/", {"note": f"{planner.COOKED}\n{plan['note'] or ''}"})
+    for line in rec["lines"]:
+        if line["done"]:
+            continue
+        now = current(line["entry"])
+        if now and same(now, line["before"]):
+            api("PATCH", f"{ENTRIES}{line['entry']}/", {"amount": line["after"]["amount"]})
+        elif not (now and same(now, line["after"])):
+            line["skipped"] = True  # someone changed it since: leave it alone
+        line["done"] = True
+        keep()
+    if not cook_logs(rec, meal):
+        api("POST", "/api/cook-log/", {"recipe": rec["recipe"], "servings": rec["servings"], "comment": f"Kitchen app, planned meal {meal}"})
+    rec["saved"] = True
+    keep()
+    skipped = sum(1 for l in rec["lines"] if l.get("skipped"))
+    note = f". {skipped} changed meanwhile and stayed as they are, please check" if skipped else ""
+    return {"log": log, "text": f"{rec['name']} cooked{note}"}
+
+
+def uncook(db, log, meal, rec):
+    restore = []
+    for line in rec["lines"]:
+        now = None if line.get("skipped") else current(line["entry"])
+        if now and same(now, line["after"]):
+            restore.append(line)
+        elif now and line["done"] and not same(now, line["before"]):
+            raise Refused("Stock of this meal was changed since, so undo would overwrite that")
+    for line in restore:
+        api("PATCH", f"{ENTRIES}{line['entry']}/", {"amount": line["before"]["amount"]})
+    for c in cook_logs(rec, meal):
+        api("DELETE", f"/api/cook-log/{c['id']}/")
+    try:
+        plan = api("GET", f"/api/meal-plan/{meal}/")
+        if planner.is_cooked(plan):
+            api("PATCH", f"/api/meal-plan/{meal}/", {"note": plan["note"][len(planner.COOKED):].removeprefix("\n")})
+    except RuntimeError as e:
+        if "-> 404" not in str(e):  # the planned meal was deleted in Tandoor
+            raise
+    db.execute("UPDATE log SET undone = 1 WHERE id = ?", (log,))
+    db.commit()
+
+
 def state():
     cfg, db = config(), journal()
     fulls = {}
     for entry, before in db.execute("SELECT entry, before FROM log WHERE before IS NOT NULL AND undone = 0"):
         b = json.loads(before)
         fulls.setdefault((entry, (b["unit"] or {}).get("name")), []).append(b["amount"])
+    for (after,) in db.execute("SELECT after FROM log WHERE entry < 0 AND undone = 0"):
+        for line in json.loads(after)["lines"]:
+            fulls.setdefault((line["entry"], (line["before"]["unit"] or {}).get("name")), []).append(line["before"]["amount"])
     log = [{"id": i, "time": ts, "text": text} for i, ts, text in db.execute("SELECT id, ts, text FROM log WHERE undone = 0 ORDER BY id DESC LIMIT 20")]
     entries = [view(e, cfg, fulls) for e in pages(ENTRIES + "?empty=true") if visible(e)]
     have = {names.canon(e["food"]) for e in entries}
@@ -262,9 +426,12 @@ def undo(req):
     if not row:
         raise Refused("That change is already undone")
     entry, text, before = row
+    if entry < 0:
+        uncook(db, int(req["log"]), -entry, meal_record(db, -entry)[1])
+        return {"text": "Undone: " + text}
     newest = json.loads(db.execute("SELECT after FROM log WHERE entry = ? AND undone = 0 ORDER BY id DESC LIMIT 1", (entry,)).fetchone()[0])
     if not same(snapshot(api("GET", f"{ENTRIES}{entry}/")), newest):
-        raise Refused("This entry was changed in Tandoor since, so undo would overwrite that")
+        raise Refused("This entry was changed since, so undo would overwrite that")
     if before is None:
         api("DELETE", f"{ENTRIES}{entry}/")
     else:
@@ -275,7 +442,7 @@ def undo(req):
     return {"text": "Undone: " + text}
 
 
-WRITES = {"/api/book": book, "/api/add": add, "/api/undo": undo,
+WRITES = {"/api/book": book, "/api/add": add, "/api/undo": undo, "/api/cook": cook,
           **{f"/api/{f.__name__}": (lambda req, f=f: f(config(), req)) for f in (week.plan, week.swap, week.save, week.discard, week.mark)}}
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
          "/manifest.json": ("manifest.json", "application/manifest+json"), "/icon.png": ("icon.png", "image/png")}
@@ -319,6 +486,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, f.read(), ctype)
         if url.path == "/api/state":
             return self.run(state)
+        if url.path == "/api/today":
+            return self.run(meals_today)
         if url.path == "/api/foods":
             return self.run(lambda: foods(urllib.parse.parse_qs(url.query).get("q", [""])[0][:64]))
         if url.path == "/api/week":

@@ -12,7 +12,8 @@ Foods match by ID, and German and English names count as the same food (names.py
   python3 planner.py --selftest
 
 --write replaces only entries whose note starts with "[planner]". Meals entered by hand stay, count
-towards the fish/meat targets and use up stock. To keep a planned meal, delete "[planner]" from its note.
+towards the fish/meat targets and use up stock. Meals marked cooked in the app
+stay too, without using stock a second time. To keep a planned meal, delete "[planner]" from its note.
 Tag a recipe in Tandoor with the keyword "would cook" to prefer it, or "would not cook" to never see it.
 Tag it "Kids favorite" to prefer it even more (kids_favorite_bonus in planner.json).
 """
@@ -25,6 +26,7 @@ import names
 HERE = os.path.dirname(os.path.abspath(__file__))
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 MARK = "[planner]"
+COOKED = "[cooked]"  # set by the app: the food has left the stock already
 
 
 class Planner:
@@ -251,6 +253,17 @@ def side_of(note):
     return {names.canon(f): float(g) for f, g in re.findall(r"([^,]+?) (\d+) g(?:, |$)", line[1])} if line else {}
 
 
+def is_cooked(e):
+    return (e["note"] or "").startswith(COOKED)
+
+
+def fixed_meal(e, byid):
+    """A meal that stays in the plan. A cooked one still counts for targets and repeats, but takes no stock again."""
+    done = is_cooked(e)
+    return (day_of(e), meal_of(e), byid[e["recipe"]["id"]],
+            0 if done else float(e["servings"]), {} if done else side_of(e["note"]))
+
+
 def fmt(amount, unit):
     if not amount:
         return ""
@@ -288,7 +301,7 @@ def propose(cfg, w, inventory, replan=()):
     byid, inside = w["byid"], w["inside"]
     mine = [e for e in inside if is_mine(e) and (not replan or day_of(e) in replan)]
     others = [e for e in inside if e not in mine]
-    fixed = [(day_of(e), meal_of(e), byid[e["recipe"]["id"]], float(e["servings"]), side_of(e["note"])) for e in others if e["recipe"] and e["recipe"]["id"] in byid]
+    fixed = [fixed_meal(e, byid) for e in others if e["recipe"] and e["recipe"]["id"] in byid]
     taken = {(day_of(e), meal_of(e)) for e in others}  # also a hand entry without a recipe keeps its slot
     slots = [(d, m) for d in w["dates"] for m in ("lunch", "dinner")
              if DAYS[d.weekday()] in cfg["meals"][m] and (not replan or d in replan) and (d, m) not in taken]

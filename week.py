@@ -24,7 +24,7 @@ def signature(entries):
 
 def meal(day, kind, recipe=None, **more):
     return {"day": day, "meal": kind, "recipe": recipe, "name": recipe["name"] if recipe else "", "uses": [], "side": {}, "buy": {}, "hand": False, "entry": None,
-            "servings": 0, "note": "", **more}
+            "servings": 0, "note": "", "cooked": False, **more}
 
 
 def from_entry(e, byid):
@@ -37,7 +37,7 @@ def from_entry(e, byid):
 
     r = byid.get((e["recipe"] or {}).get("id"))
     return meal(planner.day_of(e), planner.meal_of(e), r, name=r["name"] if r else e["title"], uses=listed("From stock"), side=planner.side_of(note),
-                buy={f: (0, None) for f in listed("To buy")}, hand=not planner.is_mine(e), entry=e["id"], servings=float(e["servings"]))
+                buy={f: (0, None) for f in listed("To buy")}, hand=not planner.is_mine(e), cooked=planner.is_cooked(e), entry=e["id"], servings=float(e["servings"]))
 
 
 def ordered(meals):
@@ -54,7 +54,7 @@ def view(cfg, start, draft, meals, stock=()):
         return "no" if cfg["no_keyword"] in words else "yes" if cfg["yes_keyword"] in words else None
 
     out = [{"date": m["day"].isoformat(), "meal": m["meal"], "name": m["name"], "recipe": m["recipe"] and m["recipe"]["id"],
-            "minutes": m["recipe"] and m["recipe"]["minutes"], "mark": mark(m["recipe"]), "hand": m["hand"], "new": m["entry"] is None,
+            "minutes": m["recipe"] and m["recipe"]["minutes"], "mark": mark(m["recipe"]), "hand": m["hand"], "cooked": m["cooked"], "new": m["entry"] is None,
             "uses": [named(f) for f in m["uses"]], "side": [{**named(f), "grams": round(g)} for f, g in m["side"].items()],
             "buy": [named(f) for f in sorted(m["buy"])]} for m in ordered(meals)]
     shop = [{**named(f), "amount": planner.fmt(x, u).strip()} for f, x, u in planner.shopping_list([m["buy"] for m in meals], stock)] if draft else []
@@ -108,7 +108,8 @@ def swap(cfg, req):
     if not at:
         raise Refused("That meal cannot be swapped. Plan the week again.")
     rest = [m for m in d["meals"] if m is not at]
-    fixed = [(m["day"], m["meal"], m["recipe"], m["servings"], m["side"]) for m in rest if m["recipe"]]
+    # a cooked meal has left the stock already, so it takes nothing again
+    fixed = [(m["day"], m["meal"], m["recipe"], 0 if m["cooked"] else m["servings"], {} if m["cooked"] else m["side"]) for m in rest if m["recipe"]]
     w, stock, p = d["w"], inventory(), planner.Planner(cfg)
     seen = d["seen"].setdefault((day, kind), set())
     if at["recipe"]:

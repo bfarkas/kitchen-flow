@@ -11,6 +11,15 @@ uses and what to buy, swap single meals, then save it to Tandoor's meal plan. Me
 "Would cook" and "Would not" set those keywords on the recipe. The planning itself is `planner.py`, which
 also works on the command line (`python3 planner.py --help`).
 
+## Cooked meals
+
+Today's planned meals show at the top with a "Cooked" button. It lists what the meal takes from stock (sides and
+stand-ins included), lets you change the amounts, books them in Tandoor's stock, writes Tandoor's cook log and
+starts the meal plan note with `[cooked]`, so the planner does not take the food a second time. Undo is in the card
+and under "Recent changes". Amounts never go below zero, and basics are not touched.
+
+Marking a meal as cooked in Tandoor's own page does not reduce stock. Only the button does.
+
 ## Run
 
     cp .env.example .env              # add the Tandoor token and your host name, then: chmod 600 .env
