@@ -123,6 +123,11 @@ class Stock(unittest.TestCase):
         app.book({"id": eid, "action": "out"})
         row = next(e for e in app.state()["entries"] if e["id"] == eid)
         self.assertEqual((row["basic"], row["state"], row["days"]), (True, "out", None))
+        for state, at_home, to_buy in (("have", True, False), ("low", True, True), ("out", False, True)):
+            app.book({"id": eid, "action": state})
+            entries = self.t.pages("entry")
+            stock = planner.stock_from(planner.Planner(app.config()), entries, TODAY)
+            self.assertEqual(("flour" in stock, "flour" in planner.restock(entries)), (at_home, to_buy), state)
 
     def test_food_past_its_date_is_asked_and_not_planned_until_confirmed(self):
         eid = self.t.entry(1, 200, created=TODAY - dt.timedelta(days=30))  # no date: shelf life says it is past

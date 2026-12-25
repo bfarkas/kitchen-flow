@@ -5,7 +5,7 @@ const ICONS = {
   pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
 };
 const app = document.getElementById('app');
-const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', hits: [], draft: null, busy: false, lang: localStorage.getItem('lang') || 'de' };
+const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, busy: false, lang: localStorage.getItem('lang') || 'de' };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
@@ -57,7 +57,7 @@ function column(place) {
     <div class="list" data-scroll="${place}">${ask}${rest.map(row).join('')}
       ${rows.length ? '' : '<div class="empty">Nothing here with an amount. Tap Add to put something in.</div>'}
       ${basics.length ? '<h3>Basics, no amounts needed</h3>' + basics.map(row).join('') : ''}
-      ${place === 'pantry' ? `<p class="athome">Always counted as at home: ${esc(ui.data.staples.map(first).join(', '))}.</p>${btn('basics', 'Tick more basics', 'btn wide')}` : ''}
+      ${place === 'pantry' ? `<p class="athome">Always counted as at home: ${esc(ui.data.staples.map(first).join(', '))}.</p>${btn('basics', 'Tick basics', 'btn wide')}` : ''}
     </div></section>`;
 }
 
@@ -94,7 +94,9 @@ function sheets() {
     const log = ui.data.log.map((l) => `<div class="hit" style="min-height:60px;border-bottom:1px solid #d3d9e0"><span>${esc(l.text)}<small>${nice(l.time.slice(0, 10))}, ${l.time.slice(11, 16)}</small></span>${btn('undo', 'Undo', 'btn', `data-log="${l.id}"`)}</div>`).join('');
     return sheet('Recent changes', 'Close', log || '<p>No changes yet. Everything you tap shows up here, and you can undo it.</p>');
   }
-  if (ui.sheet === 'basics') return sheet('Which basics do you keep?', 'Done', ui.data.basics.map((n) => btn('tick', `<span>${title(n)}</span><small>Add</small>`, 'hit', `data-name="${esc(n.food)}"`)).join('') || '<p>All listed.</p>');
+  if (ui.sheet === 'basics') return sheet('Which basics do you keep?', 'Done', `${toast('')}<label for="own">Your own basic</label>
+    <div class="two"><input id="own" type="text" autocomplete="off" value="${esc(ui.own)}">${btn('own', 'Add', 'btn')}</div>
+    <div class="lab">Tick what you keep</div>${ui.data.basics.map((n) => btn('tick', `<span>${title(n)}</span><small>Add</small>`, 'hit', `data-name="${esc(n.food)}"`)).join('') || '<p>All ticked.</p>'}`, 'tall');
   return '';
 }
 
@@ -170,6 +172,7 @@ app.addEventListener('click', (ev) => {
   if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added);
   if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added);
   if (act === 'tick') return write('/api/add', { name, place: 'pantry', basic: true });
+  if (act === 'own') return ui.own.trim() ? write('/api/add', { name: ui.own.trim(), place: 'pantry', basic: true }, () => { ui.own = ''; }) : undefined;
   if (act === 'save') return write('/api/book', { ...ui.draft, ...names(), action: 'edit' }, () => { ui.place = ui.draft.place; ui.sheet = null; });
   ui.error = '';
   if (act === 'reload') load();
@@ -187,6 +190,7 @@ app.addEventListener('click', (ev) => {
 });
 app.addEventListener('input', (ev) => {
   if (ev.target.id === 'search') { ui.q = ev.target.value; search(); }
+  else if (ev.target.id === 'own') ui.own = ev.target.value;
   else if (ev.target.dataset.field) ui.draft[ev.target.dataset.field] = ev.target.value;
 });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); } });

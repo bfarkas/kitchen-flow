@@ -101,7 +101,7 @@ class Planner:
     def sides(self, r, s, stock, day, portions):
         out, own = {}, set(s["used"])
         size = self.c["side_grams_per_portion"]
-        enough = lambda f, g: f in stock and f not in own and stock[f]["grams"] is not None and stock[f]["grams"] >= g * portions
+        enough = lambda f, g: f in stock and f not in own and (stock[f].get("basic") or (stock[f]["grams"] is not None and stock[f]["grams"] >= g * portions))
         if s["veg_g"] < self.c["veg_grams_per_portion"]:
             opts = [f for f in stock if f in self.veg and enough(f, size["veg"])]
             if opts:
@@ -231,7 +231,19 @@ def stock_from(p, entries, today):
         s["grams"] = None if g is None or s["grams"] is None else s["grams"] + g
         s["best_before"] = min(s["best_before"], best)
         s["solawi"] |= (e["note"] or "").startswith("SoLaWi")
+        if is_basic(e):
+            s["basic"] = True
     return stock
+
+
+def restock(entries):
+    """Basics that are running low or out: these go on the shopping list."""
+    level = {}
+    for e in entries:
+        if is_basic(e):
+            f = names.key(e["food"])
+            level[f] = max(level.get(f, 0), float(e["amount"]))
+    return {f for f, amount in level.items() if amount < 1}
 
 
 def side_of(note):
@@ -278,24 +290,24 @@ def main():
     slots = [s for s in slots if (not a.replan or s[0] in a.replan) and s not in {(d, m) for d, m, *_ in fixed}]
     recent = {byid[e["recipe"]["id"]]["name"] for e in entries if day_of(e) < a.start}
     recent |= {byid[e["recipe"]["id"]]["name"] for e in mine if a.replan}  # replanned days get other recipes
-    result, left, target = p.plan(recipes, stock_from(p, pages("/api/inventory-entry/"), dt.date.today()), slots, fixed, recent)
+    inventory = pages("/api/inventory-entry/?empty=true")  # empty ones too: a basic that is out
+    result, left, target = p.plan(recipes, stock_from(p, inventory, dt.date.today()), slots, fixed, recent)
 
     print(f"{len(recipes)} recipes, {len(slots)} meals to plan, {len(fixed)} kept, {cfg['portions']} portions; target fish {target['fish']}, meat {target['meat']}\n")
-    shopping, notes, basics = {}, [], set(cfg["pantry_starter_list"])
+    shopping, notes = {}, []
     for day, meal, r, s, side in result:
         if not r:
             print(f"{day:%a %d %b} {meal}: nothing fits"); notes.append(None); continue
         uses = ", ".join(sorted(s["used"])) or "nothing"
         extra = ", ".join(f + fmt(g, "g") for f, g in side.items())
-        check = ", ".join(sorted(set(s["buy"]) & basics)) or "nothing"
-        buy = ", ".join(sorted(set(s["buy"]) - basics)) or "nothing"
-        print(f"{day:%a %d %b} {meal:6} {s['total']:3.0f}  {r['name']} ({r['minutes']} min, {p.group(r)})\n      uses: {uses}\n      side: {extra or '-'}\n      buy:  {buy}\n      check at home: {check}")
-        notes.append(f"{MARK} score {s['total']:.0f}\n\nFrom stock: {uses}\n\nSide: {extra or 'none'}\n\nTo buy: {buy}\n\nCheck at home: {check}")
+        buy = ", ".join(sorted(s["buy"])) or "nothing"
+        print(f"{day:%a %d %b} {meal:6} {s['total']:3.0f}  {r['name']} ({r['minutes']} min, {p.group(r)})\n      uses: {uses}\n      side: {extra or '-'}\n      buy:  {buy}")
+        notes.append(f"{MARK} score {s['total']:.0f}\n\nFrom stock: {uses}\n\nSide: {extra or 'none'}\n\nTo buy: {buy}")
         for f, (amt, unit) in s["buy"].items():
             shopping[(f, unit)] = shopping.get((f, unit), 0) + amt
-    for title, keep in (("Shopping", lambda f: f not in basics), ("Check at home (pantry starter list)", lambda f: f in basics)):
-        rows = [f + fmt(x, u) for (f, u), x in sorted(shopping.items(), key=lambda x: (x[0][0], x[0][1] or "")) if keep(f)]
-        print(f"\n{title}, {len({f for f, _ in shopping if keep(f)})} items:", "; ".join(rows) or "nothing")
+    rows = [f + fmt(x, u) for (f, u), x in sorted(shopping.items(), key=lambda x: (x[0][0], x[0][1] or ""))]
+    rows += sorted(restock(inventory) - {f for f, _ in shopping})
+    print(f"\nShopping, {len(rows)} items:", "; ".join(rows) or "nothing")
     print("SoLaWi left:", ", ".join(f"{f} {s['grams']:.0f} g" for f, s in sorted(left.items()) if s["solawi"] and s["grams"] and s["grams"] > 1) or "nothing")
 
     if a.write:
@@ -366,6 +378,14 @@ def selftest(cfg):
                "inventory_location": {"is_freezer": False}}
     have = stock_from(p, [wirsing], mon)
     assert p.needs(rec("w", 20, (names.key({"name": "savoy cabbage"}), 300, "g")), have, 2) == ({"savoy cabbage": 300}, {}), have
+    # a basic has three states: have it (at home), running low (at home and to buy), out (to buy)
+    basic = lambda food, amount: {"food": {"name": food}, "amount": amount, "unit": None, "expires": None, "note": "basic", "created_at": "2026-12-01T10:00:00",
+                                  "inventory_location": {"is_freezer": False}}
+    three = [basic("rice", 1), basic("pasta", 0.25), basic("mustard", 0)]
+    have = stock_from(p, three, mon)
+    assert set(have) == {"rice", "pasta"} and restock(three) == {"pasta", "mustard"}, have
+    assert p.needs(rec("b", 20, ("rice", 150, "g"), ("mustard", 1, "tbsp")), have, 2)[1] == {"mustard": (1, "tbsp")}
+    assert p.sides(dish, {"starch": set(), "veg_g": 999, "used": {}, "buy": {}}, {"pasta": have["pasta"], "tofu": item(400, 9, False)}, mon, 2)["pasta"] == 150
     # stock never goes negative
     assert all(s["grams"] >= 0 for s in p.plan(pool, stock, slots)[1].values())
     print("selftest ok")

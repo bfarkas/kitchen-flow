@@ -45,5 +45,7 @@ foods with the same English name count as one, so "Wirsing" matches "savoy cabba
 
 * Used up sets the amount to 0; the entry and Tandoor's history stay.
 * A "have, low, out" item is a normal entry with the note `basic` (the unit means nothing) and the amount 1, 0.25 or 0.
+  The planner lists it under Shopping only when it is low or out. `staples` in `planner.json` are always at home;
+  `pantry_starter_list` is only the tick list and counts for nothing until ticked.
 * An entry without a best-before date gets an estimate from `shelf_days` in `planner.json`.
 * Food past its date is left out of meal plans until someone taps "Still good".
