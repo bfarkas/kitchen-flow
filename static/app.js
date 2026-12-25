@@ -5,7 +5,7 @@ const ICONS = {
   pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', bag: 'M5 8h14l-1 13H6zM9 10V6a3 3 0 0 1 6 0v4', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', week: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
 };
 const app = document.getElementById('app');
-const ui = { paste: '', delivery: null, data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, bought: null, busy: false, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
+const ui = { paste: '', delivery: null, data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, bought: null, busy: false, saved: '', ticks: [], ticked: {}, failed: {}, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
@@ -31,7 +31,7 @@ const when = (e) => {
 
 function row(e) {
   const fill = e.basic ? { have: 100, low: 25, out: 0 }[e.state] : Math.min(100, 100 * e.amount / (e.full || 1));
-  const label = e.basic
+  const label = e.saving ? '<span>Saving…</span>' : e.basic
     ? `<span>${{ have: '', low: 'Running low', out: 'Out' }[e.state]}</span>`
     : `<span>${esc(amount(e))}, </span><span class="${e.days !== null && e.days <= 3 ? 'soon' : ''}">${esc(when(e))}</span>`;
   const on = `data-id="${e.id}" aria-label`;
@@ -39,7 +39,8 @@ function row(e) {
   const set = (a, text) => btn(a, text, 'act' + (e.state === a ? ' sel' : ''), `data-id="${e.id}" aria-pressed="${e.state === a}"`);
   const acts = e.basic ? set('have', 'Have it') + set('low', 'Low') + set('out', 'Out')
     : act('used', 'Used up') + act('half', 'Half left') + act('move', e.place === 'freezer' ? 'To fridge' : 'To freezer');
-  return `<div class="row"><div class="level" style="width:${fill}%"></div>${btn('open', `${title(e)}${label}`, 'food', `data-id="${e.id}"`)}<div class="acts">${acts}</div></div>`;
+  const html = `<div class="row"><div class="level" style="width:${fill}%"></div>${btn('open', `${title(e)}${label}`, 'food', `data-id="${e.id}"`)}<div class="acts">${acts}</div></div>`;
+  return e.id < 0 ? html.replaceAll('<button ', '<button disabled ') : html;
 }
 
 function column(place) {
@@ -199,6 +200,14 @@ function deliverySheet() {
   return sheet('Check the delivery', 'Cancel', `${rows}<div class="save">${btn('saveDelivery', open ? `Decide ${open} more` : `Add ${count} to stock`, 'btn main wide', open || !count ? 'data-off' : '')}</div>`, 'tall');
 }
 
+// Ticked items stay where they are, so the list does not jump under the finger.
+const unticked = (name) => ui.data.basics.some((b) => b.food === name);
+function tickRow(n) {
+  const on = !unticked(n.food);
+  const note = !on ? (ui.failed['tick:' + n.food] ? 'Not saved. Tap again' : 'Add') : queue.has('tick:' + n.food) ? '✓ Saving…' : '✓ Ticked';
+  return btn('tick', `<span>${title(n)}</span><small>${note}</small>`, 'hit' + (on ? ' ticked' : ''), `data-name="${esc(n.food)}" aria-pressed="${on}"`);
+}
+
 function sheets() {
   if (ui.sheet === 'delivery') return deliverySheet();
   if (ui.sheet === 'away') return awaySheet();
@@ -210,9 +219,9 @@ function sheets() {
     const log = ui.data.log.map((l) => `<div class="hit" style="min-height:60px;border-bottom:1px solid #d3d9e0"><span>${esc(l.text)}<small>${nice(l.time.slice(0, 10))}, ${l.time.slice(11, 16)}</small></span>${btn('undo', 'Undo', 'btn', `data-log="${l.id}"`)}</div>`).join('');
     return sheet('Recent changes', 'Close', log || '<p>No changes yet. Everything you tap shows up here, and you can undo it.</p>');
   }
-  if (ui.sheet === 'basics') return sheet('Which basics do you keep?', 'Done', `${toast('')}<label for="own">Your own basic</label>
-    <div class="two"><input id="own" type="text" autocomplete="off" value="${esc(ui.own)}">${btn('own', 'Add', 'btn')}</div>
-    <div class="lab">Tick what you keep</div>${ui.data.basics.map((n) => btn('tick', `<span>${title(n)}</span><small>Add</small>`, 'hit', `data-name="${esc(n.food)}"`)).join('') || '<p>All ticked.</p>'}`, 'tall');
+  if (ui.sheet === 'basics') return sheet('Which basics do you keep?', 'Done', `<label for="own">Your own basic</label>
+    <div class="two"><input id="own" type="text" autocomplete="off" value="${esc(ui.own)}">${btn('own', 'Add', 'btn')}</div>${toast('')}
+    <div class="lab">Tick what you keep</div>${ui.ticks.map(tickRow).join('') || '<p>All ticked.</p>'}`, 'tall');
   return '';
 }
 
@@ -245,22 +254,89 @@ async function loadMeals() {
   try { ui.meals = await call('/api/today'); } catch (e) { ui.meals = []; ui.error = ui.error || e.message; }
 }
 
+async function fetchState() {
+  const mine = taps;
+  const data = await call('/api/state');
+  if (mine !== taps) return; // tapped meanwhile: this answer is already old
+  ui.data = data;
+  ui.saved = JSON.stringify(data);
+}
+
 async function load() {
-  try { ui.data = await call('/api/state'); } catch (e) { ui.error = e.message; }
+  try { await fetchState(); } catch (e) { ui.error = e.message; }
   render();
   await loadMeals();
   render();
 }
 
-// One booking at a time: buttons stay off until Tandoor answered and the list is fresh.
-async function write(path, body, after) {
+// Quick taps show at once and save behind. Taps on the same thing keep their order.
+const queue = new Map();
+let saving = 0, taps = 0;
+function tap(key, what, path, body, show, done) {
   if (ui.busy) return;
-  ui.busy = true; ui.error = ''; render();
+  ui.error = ''; ui.toast = null; taps++; saving++;
+  delete ui.failed[key];
+  show();
+  const job = (queue.get(key) || Promise.resolve()).then(async () => {
+    const send = typeof body === 'function' ? body() : body;
+    try { if (send) done(await call(path, send)); } catch (e) { ui.failed[key] = true; ui.error = `${what} was not saved. ${e.message}`; }
+  }).then(async () => {
+    if (queue.get(key) === job) queue.delete(key);
+    if (--saving) return redraw();
+    try { await fetchState(); } catch (e) {
+      if (Object.keys(ui.failed).length) ui.data = JSON.parse(ui.saved); // offline: drop what was not saved
+      ui.error = ui.error || e.message;
+    }
+    redraw();
+    await loadMeals();
+    redraw();
+  });
+  queue.set(key, job);
+  render();
+}
+
+// A save that ends while someone types must not close the keyboard.
+const redraw = () => { if (ui.error || !document.activeElement?.matches('input, select, textarea')) render(); };
+
+function book(id, action) {
+  const e = ui.data.entries.find((x) => x.id === id);
+  tap('entry:' + id, first(e), '/api/book', { id, action }, () => {
+    if (e.basic) e.state = action;
+    else if (action === 'used' || action === 'toss') ui.data.entries = ui.data.entries.filter((x) => x !== e);
+    else {
+      e.saving = true;
+      if (action === 'half') e.amount /= 2;
+      if (action === 'move') e.place = e.place === 'freezer' ? 'fridge' : 'freezer';
+      e.days = null;
+    }
+  }, (r) => { ui.toast = r; });
+}
+
+function tick(name, n) {
+  const key = 'tick:' + name;
+  if (unticked(name)) {
+    tap(key, first(n), '/api/add', { name, place: 'pantry', basic: true }, () => {
+      ui.data.basics = ui.data.basics.filter((b) => b.food !== name);
+      ui.data.entries.push({ ...n, id: -taps, place: 'pantry', basic: true, state: 'have', days: null });
+    }, (r) => { ui.ticked[name] = r.log; });
+  } else if (ui.ticked[name] || queue.has(key)) {
+    tap(key, first(n), '/api/undo', () => ui.ticked[name] && { log: ui.ticked[name] }, () => {
+      ui.data.basics.push(n);
+      ui.data.entries = ui.data.entries.filter((x) => !(x.basic && x.food === n.food));
+    }, () => { delete ui.ticked[name]; });
+  }
+}
+
+// Everything else: buttons stay off until Tandoor answered and the list is fresh.
+async function write(path, body, after, note) {
+  if (ui.busy) return;
+  ui.busy = true; ui.error = ''; if (note) ui.toast = { text: note }; render();
+  await Promise.all(queue.values());
   try {
     ui.toast = await call(path, body);
     if (after) after(ui.toast);
   } catch (e) { ui.error = e.message; ui.toast = null; }
-  try { ui.data = await call('/api/state'); } catch (e) { ui.error = ui.error || e.message; }
+  try { await fetchState(); } catch (e) { ui.error = ui.error || e.message; }
   await loadMeals();
   ui.busy = false; render();
 }
@@ -292,7 +368,7 @@ app.addEventListener('click', (ev) => {
   if (!b) return;
   const { act, id, log, hit, name, place, field, value, meal } = b.dataset;
   const added = (t) => { const e = t.entry; ui.q = ''; searching++; if (e) setTimeout(search); };
-  if (['used', 'half', 'move', 'toss', 'good', 'have', 'low', 'out'].includes(act)) return write('/api/book', { id: +id, action: act });
+  if (['used', 'half', 'move', 'toss', 'good', 'have', 'low', 'out'].includes(act)) return book(+id, act);
   if (act === 'undo') return write('/api/undo', { log }, () => { if (ui.sheet === 'cook') ui.sheet = null; if (ui.sheet === 'away') setTimeout(openAway); });
   if (act === 'saveCook') {
     const m = ui.meals.find((x) => x.meal === ui.draft.meal);
@@ -315,11 +391,12 @@ app.addEventListener('click', (ev) => {
     const items = ui.delivery.items.filter((x) => x.keep).map((x) => ({ text: x.text, name: x.name, food_id: x.name === x.was ? x.food_id : null, amount: x.amount, unit: x.unit, place: x.place, guessed: x.guessed }));
     return write('/api/delivery/save', { items }, () => { ui.sheet = null; ui.delivery = null; ui.paste = ''; });
   }
-  if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added);
-  if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added);
-  if (act === 'tick') return write('/api/add', { name, place: 'pantry', basic: true });
-  if (act === 'own') return ui.own.trim() ? write('/api/add', { name: ui.own.trim(), place: 'pantry', basic: true }, () => { ui.own = ''; }) : undefined;
+  if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added, `Adding ${first(ui.hits[+hit])}…`);
+  if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added, `Adding ${ui.q.trim()}…`);
+  if (act === 'tick') return tick(name, ui.ticks.find((n) => n.food === name));
+  if (act === 'own') return ui.own.trim() ? write('/api/add', { name: ui.own.trim(), place: 'pantry', basic: true }, () => { ui.own = ''; }, `Adding ${ui.own.trim()}…`) : undefined;
   if (act === 'save') return write('/api/book', { ...ui.draft, ...names(), action: 'edit' }, () => { ui.place = ui.draft.place; ui.sheet = null; });
+  if (act === 'basics') { ui.ticks = [...ui.data.basics]; ui.ticked = {}; ui.failed = {}; }
   if (act === 'openWeek') { ui.sheet = 'week'; ui.toast = null; ui.week = null; render(); return week('/api/week?start=' + ui.start); }
   const start = ui.start;
   if (act === 'plan') return week('/api/plan', { start, meals: ui.days });
@@ -327,7 +404,11 @@ app.addEventListener('click', (ev) => {
   if (act === 'discard') return week('/api/discard', { start });
   if (act === 'swap' || act === 'mark') {
     const m = ui.week.plan[+b.dataset.i];
-    return act === 'swap' ? week('/api/swap', { start, date: m.date, meal: m.meal }) : week('/api/mark', { start, recipe: m.recipe, mark: m.mark === value ? null : value });
+    if (act === 'swap') return week('/api/swap', { start, date: m.date, meal: m.meal });
+    const mark = m.mark === value ? null : value;
+    return tap('mark:' + m.recipe, m.name, '/api/mark', { start, recipe: m.recipe, mark }, () => {
+      ui.week.plan.filter((x) => x.recipe === m.recipe).forEach((x) => { x.mark = mark; });
+    }, () => {});
   }
   ui.error = '';
   if (act === 'day') ui.days[field] = ui.days[field].includes(value) ? ui.days[field].filter((d) => d !== value) : [...ui.days[field], value];
@@ -366,5 +447,5 @@ app.addEventListener('input', (ev) => {
 });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); } });
 // The other phone may have booked something meanwhile.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui.sheet && !ui.busy) { ui.toast = null; load(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui.sheet && !ui.busy && !saving) { ui.toast = null; load(); } });
 load();

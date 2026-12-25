@@ -91,6 +91,7 @@ a{color:#10243a}a:hover{color:#1d4b78}
 }
 @media(prefers-reduced-motion:reduce){.level{transition:none}}
 .app button:disabled{opacity:.5}
+.hit.ticked small{font-weight:800}
 [hidden]{display:none!important}
 .hit i{display:block;font-style:normal;font-size:14px}
 .sheet .two label{margin-top:14px}
