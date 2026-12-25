@@ -2,10 +2,10 @@
 const PLACES = { fridge: 'Fridge', freezer: 'Freezer', pantry: 'Pantry' };
 const ICONS = {
   fridge: 'M6 3h12v18H6zM6 10h12M9 6v1.500M9 13v3', freezer: 'M12 3v18M4.200 7.500l15.600 9M19.800 7.500l-15.600 9M9.500 4.500L12 7l2.500-2.500M9.500 19.500L12 17l2.500 2.500',
-  pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', week: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
+  pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', bag: 'M5 8h14l-1 13H6zM9 10V6a3 3 0 0 1 6 0v4', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', week: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
 };
 const app = document.getElementById('app');
-const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, busy: false, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
+const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, bought: null, busy: false, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
@@ -116,6 +116,7 @@ function weekSheet() {
     ${btn('plan', ui.busy ? 'Working…' : w.draft ? 'Plan again' : 'Plan these meals', 'btn wide' + (w.draft ? '' : ' main'), 'style="margin-top:14px"')}
     ${w.plan.map(mealCard).join('') || '<p>Nothing planned for this week yet.</p>'}
     ${shop ? `<div class="lab">To buy</div><ul class="shop">${shop}</ul>` : ''}
+    ${!w.draft && w.plan.length ? `${toast('')}${btn('shopping', 'Update shopping list', 'btn main wide', 'style="margin-top:14px"')}` : ''}
     ${w.draft ? `<div class="two save">${btn('discard', 'Discard')}${btn('saveWeek', 'Save to Tandoor', 'btn main')}</div>` : ''}`, 'tall');
 }
 
@@ -153,7 +154,26 @@ function cookSheet() {
     ${m.pending ? btn('undo', 'Undo what was saved', 'btn wide', `data-log="${m.log}"`) : ''}`);
 }
 
+function awaySheet() {
+  const items = ui.bought;
+  if (!items) return sheet('Put away', 'Close', '<p role="status">Loading…</p>', 'tall');
+  const places = (i, on) => Object.entries(PLACES).map(([k, v]) => `<option value="${k}"${k === on ? ' selected' : ''}>${v}</option>`).join('');
+  const rows = items.map((f, i) => `<div class="away"><label class="tick"><input type="checkbox" data-away="${i}" data-key="on"${f.on ? ' checked' : ''}><span>${title(f)}</span></label>
+    <div class="three">${f.basic ? '<span>Basic</span>' : `<input type="number" inputmode="decimal" min="0" step="any" aria-label="Amount of ${esc(first(f))}, ${esc(f.unit)}" data-away="${i}" data-key="amount" value="${esc(f.amount)}"><span>${esc(f.unit)}</span>`}
+    <select aria-label="Place for ${esc(first(f))}" data-away="${i}" data-key="place">${places(i, f.place)}</select></div>
+    ${f.basic ? '' : `<input type="date" aria-label="Best before, ${esc(first(f))}" data-away="${i}" data-key="expires" value="${esc(f.expires)}">`}</div>`).join('');
+  return sheet('Put away', 'Close', `${toast('')}${rows || '<p>Nothing ticked. Tick what you bought on the shopping list in Tandoor or kitshn.</p>'}
+    ${items.length ? `<div class="save">${btn('putAway', 'Put in stock', 'btn main wide')}</div>` : ''}`, 'tall');
+}
+
+async function openAway() {
+  ui.sheet = 'away'; ui.bought = null; ui.error = ''; render();
+  try { ui.bought = (await call('/api/bought')).map((i) => ({ ...i, on: true })); } catch (e) { ui.error = e.message; ui.bought = []; }
+  if (ui.sheet === 'away') render();
+}
+
 function sheets() {
+  if (ui.sheet === 'away') return awaySheet();
   if (ui.sheet === 'week') return weekSheet();
   if (ui.sheet === 'cook') return cookSheet();
   if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}">${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
@@ -175,11 +195,11 @@ function render() {
     app.innerHTML = `<div class="head"><div><h2>Kitchen</h2><p role="status">${esc(ui.error || 'Loading…')}</p></div></div>${ui.error ? btn('reload', 'Try again', 'btn wide') : ''}`;
     return;
   }
-  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('openWeek', 'Plan week', 'tool')}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
+  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('openWeek', 'Plan week', 'tool')}${btn('openAway', 'Put away', 'tool')}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
     <div class="todays">${todayCards()}</div>
     <main class="cols">${Object.keys(PLACES).map(column).join('')}</main>
     <div aria-live="polite">${ui.sheet ? '' : (ui.error ? `<div class="toast page-toast" role="alert"><p>${esc(ui.error)}</p>${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>` : toast('page-toast'))}</div>
-    <nav class="nav" aria-label="Places">${Object.entries(PLACES).map(([k, v]) => btn('tab', svg(k) + v, `tab ${k}${ui.place === k ? ' on' : ''}`, `data-place="${k}" aria-pressed="${ui.place === k}"`)).join('')}${btn('openWeek', svg('week') + 'Plan', 'tab')}${btn('openAdd', svg('plus') + 'Add', 'tab add')}</nav>
+    <nav class="nav" aria-label="Places">${Object.entries(PLACES).map(([k, v]) => btn('tab', svg(k) + v, `tab ${k}${ui.place === k ? ' on' : ''}`, `data-place="${k}" aria-pressed="${ui.place === k}"`)).join('')}${btn('openWeek', svg('week') + 'Plan', 'tab')}${btn('openAway', svg('bag') + 'Put away', 'tab')}${btn('openAdd', svg('plus') + 'Add', 'tab add')}</nav>
     ${sheets()}`;
   app.querySelectorAll('[data-scroll]').forEach((el) => { el.scrollTop = scroll[el.dataset.scroll] || 0; });
 }
@@ -245,12 +265,15 @@ app.addEventListener('click', (ev) => {
   const { act, id, log, hit, name, place, field, value, meal } = b.dataset;
   const added = (t) => { const e = t.entry; ui.q = ''; searching++; if (e) setTimeout(search); };
   if (['used', 'half', 'move', 'toss', 'good', 'have', 'low', 'out'].includes(act)) return write('/api/book', { id: +id, action: act });
-  if (act === 'undo') return write('/api/undo', { log: +log }, () => { if (ui.sheet === 'cook') ui.sheet = null; });
+  if (act === 'undo') return write('/api/undo', { log }, () => { if (ui.sheet === 'cook') ui.sheet = null; if (ui.sheet === 'away') setTimeout(openAway); });
   if (act === 'saveCook') {
     const m = ui.meals.find((x) => x.meal === ui.draft.meal);
     const amounts = Object.fromEntries(m.lines.map((l) => [l.id, +(ui.draft.amounts[l.id] ?? l.take) || 0]));
     return write('/api/cook', { meal: m.meal, amounts }, () => { ui.sheet = null; });
   }
+  if (act === 'openAway') return openAway();
+  if (act === 'putAway') return write('/api/putaway', { items: ui.bought.filter((i) => i.on) }, () => { setTimeout(openAway); });
+  if (act === 'shopping') return write('/api/shopping', { start: ui.start });
   if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added);
   if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added);
   if (act === 'tick') return write('/api/add', { name, place: 'pantry', basic: true });
@@ -285,7 +308,9 @@ app.addEventListener('change', (ev) => {
   if (ev.target.id === 'start' && ev.target.value) { ui.start = ev.target.value; week('/api/week?start=' + ui.start); }
 });
 app.addEventListener('input', (ev) => {
-  if (ev.target.id === 'search') { ui.q = ev.target.value; search(); }
+  const { away, key } = ev.target.dataset;
+  if (away !== undefined) ui.bought[+away][key] = key === 'on' ? ev.target.checked : ev.target.value;
+  else if (ev.target.id === 'search') { ui.q = ev.target.value; search(); }
   else if (ev.target.id === 'own') ui.own = ev.target.value;
   else if (ev.target.dataset.use) ui.draft.amounts[ev.target.dataset.use] = ev.target.value;
   else if (ev.target.dataset.field) ui.draft[ev.target.dataset.field] = ev.target.value;

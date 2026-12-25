@@ -2,7 +2,7 @@
 import datetime as dt, json, os, sqlite3, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import names, planner, week
+import names, planner, shop, week
 from week import Refused
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,7 +21,7 @@ def config():
 def journal():
     db = sqlite3.connect(names.database())
     db.execute("CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, entry INTEGER, text TEXT, before TEXT, after TEXT, undone INTEGER DEFAULT 0)")
-    return db
+    return shop.tables(db)
 
 
 def kind(place):
@@ -328,7 +328,103 @@ def book(req):
     else:
         raise Refused("That button does not fit this entry any more")
     after = snapshot(api("PATCH", f"{ENTRIES}{e['id']}/", writable(change)))
-    return record(journal(), e["id"], text, before, after)
+    done = record(journal(), e["id"], text, before, after)
+    if basic:  # low or out belongs on the shopping list right away
+        try:
+            shopping(cfg)
+        except Exception as err:  # the booking stands; "Update shopping list" catches up
+            print("shopping list not updated:", err, flush=True)
+    return done
+
+
+def shopping(cfg, start=None):
+    """Write the week from start (or the one written last) to Tandoor's shopping list."""
+    db = journal()
+    if start:
+        db.execute("INSERT OR REPLACE INTO shop_week VALUES (1, ?)", (start.isoformat(),))
+        db.commit()
+    else:
+        row = db.execute("SELECT start FROM shop_week").fetchone()
+        start = dt.date.fromisoformat(row[0]) if row else today()
+    now, end = today(), start + dt.timedelta(days=6)
+    meals = []
+    if end >= now:
+        for e in pages(f"/api/meal-plan/?from_date={now}&to_date={end}"):
+            if e["recipe"] and not planner.is_cooked(e) and now <= planner.day_of(e) <= end:
+                meals.append((planner.day_of(e), e, planner.load_recipe(e["recipe"]["id"])))
+    inventory = pages(ENTRIES + "?empty=true")
+    entries = pages(shop.SHOPPING)
+    put = {i for i, in db.execute("SELECT id FROM put")}
+    total = shop.needed(cfg, meals, inventory, start, now)
+    total = shop.less_bought(cfg, total, [e for e in entries if e["checked"] and e["id"] not in put])
+    known = {e["food"]["id"] for e in inventory}
+
+    def food(key):
+        same = [f for f in all_foods() if names.key(f) == key]
+        best = min(same, key=preference(known), default={"name": key})
+        return {k: best[k] for k in ("id", "name", "plural_name") if k in best}
+
+    shop.sync(db, api, entries, total, food, unit)
+    return {"text": f"Shopping list updated: {len(total)} to buy"}
+
+
+def bought(cfg):
+    """Ticked in Tandoor and not yet in stock, filled in from the last time."""
+    db = journal()
+    put = {i for i, in db.execute("SELECT id FROM put")}
+    last = last_time(pages(ENTRIES + "?empty=true"), cfg)
+    out = []
+    for e in pages(shop.SHOPPING):
+        if not e["checked"] or e["id"] in put:
+            continue
+        food = e["food"]
+        old = last.get(food["id"], {})
+        place = old.get("place", "fridge")
+        days = cfg.get("freezer_days", 90) if place == "freezer" else old.get("days") or cfg["shelf_days"].get(names.key(food))
+        amount, u = float(e["amount"]), shop.unit_of(e)
+        if not amount:
+            amount, u = old.get("amount", 1), old.get("unit")
+        out.append({"id": e["id"], **named(food), "basic": old.get("basic", False), "place": place, "amount": round(amount, 4),
+                    "unit": u or "package", "expires": (today() + dt.timedelta(days=days)).isoformat() if days else ""})
+    return sorted(out, key=lambda x: x["food"].lower())
+
+
+def put_away(req):
+    """Book ticked purchases into stock, each shopping entry once."""
+    cfg, db = config(), journal()
+    items = req["items"]
+    # check everything before the first booking
+    ready = []
+    for item in items:
+        sid = int(item["id"])
+        if db.execute("SELECT 1 FROM put WHERE id = ?", (sid,)).fetchone() or sid in [r[0] for r in ready]:
+            continue
+        e = api("GET", f"{shop.SHOPPING}{sid}/")
+        if not e["checked"]:
+            continue
+        entries = pages(ENTRIES + "?empty=true")
+        old = item.get("basic") and next((x for x in entries if names.key(x["food"]) == names.key(e["food"]) and planner.is_basic(x)), None)
+        data = None if old else fields({k: item.get(k) for k in ("place", "basic", "amount", "unit", "expires")}, None)
+        if data and not data["amount"] and not item.get("basic"):
+            raise Refused(f"{e['food']['name']}: the amount must be more than zero")
+        ready.append((sid, e["food"], old, data, item.get("place")))
+    logs = []
+    for sid, food, old, data, place in ready:
+        if old:
+            before = snapshot(old)
+            after = snapshot(api("PATCH", f"{ENTRIES}{old['id']}/", {"amount": STATES["have"]}))
+            done = record(db, old["id"], f"{food['name']}: have it", before, after)
+        else:
+            food = {k: food[k] for k in ("id", "name", "plural_name") if k in food}
+            new = api("POST", ENTRIES, {**data, "unit": data["unit"] or unit("package"), "food": food})
+            what = "" if data["note"] == "basic" else ", " + fmt(data["amount"], (data["unit"] or {}).get("name"))
+            done = record(db, new["id"], f"{food['name']}{what} put away in the {place}", None, snapshot(new))
+        db.execute("INSERT INTO put VALUES (?,?)", (sid, done["log"]))
+        db.commit()
+        logs.append(done["log"])
+    if not logs:
+        return {"text": "Already put away"}
+    return {"text": f"{len(logs)} put away", "log": ",".join(map(str, logs))}
 
 
 def fields(req, before):
@@ -421,13 +517,20 @@ def add(req):
 
 
 def undo(req):
+    """One booking, or several at once as "3,4,5" (a whole Put away)."""
+    ids = sorted((int(i) for i in str(req["log"]).split(",")), reverse=True)
+    done = [undo_one(i) for i in ids]
+    return done[0] if len(done) == 1 else {"text": f"Undone: {len(done)} changes"}
+
+
+def undo_one(log_id):
     db = journal()
-    row = db.execute("SELECT entry, text, before FROM log WHERE id = ? AND undone = 0", (int(req["log"]),)).fetchone()
+    row = db.execute("SELECT entry, text, before FROM log WHERE id = ? AND undone = 0", (log_id,)).fetchone()
     if not row:
         raise Refused("That change is already undone")
     entry, text, before = row
     if entry < 0:
-        uncook(db, int(req["log"]), -entry, meal_record(db, -entry)[1])
+        uncook(db, log_id, -entry, meal_record(db, -entry)[1])
         return {"text": "Undone: " + text}
     newest = json.loads(db.execute("SELECT after FROM log WHERE entry = ? AND undone = 0 ORDER BY id DESC LIMIT 1", (entry,)).fetchone()[0])
     if not same(snapshot(api("GET", f"{ENTRIES}{entry}/")), newest):
@@ -437,13 +540,27 @@ def undo(req):
     else:
         api("PATCH", f"{ENTRIES}{entry}/", writable(json.loads(before)))
     # undoing an older change also reverts the later ones on the same entry
-    db.execute("UPDATE log SET undone = 1 WHERE entry = ? AND id >= ?", (entry, int(req["log"])))
+    db.execute("DELETE FROM put WHERE log IN (SELECT id FROM log WHERE entry = ? AND id >= ?)", (entry, log_id))
+    db.execute("UPDATE log SET undone = 1 WHERE entry = ? AND id >= ?", (entry, log_id))
     db.commit()
     return {"text": "Undone: " + text}
 
 
-WRITES = {"/api/book": book, "/api/add": add, "/api/undo": undo, "/api/cook": cook,
-          **{f"/api/{f.__name__}": (lambda req, f=f: f(config(), req)) for f in (week.plan, week.swap, week.save, week.discard, week.mark)}}
+def saved(req):
+    """Save the previewed week, then bring the shopping list in line with it."""
+    cfg = config()
+    out = week.save(cfg, req)
+    try:
+        shopping(cfg, week.date(req))
+    except Exception as err:
+        print("shopping list not updated:", err, flush=True)
+        raise Refused('The week is saved, but the shopping list was not updated. Tap "Update shopping list".')
+    return out
+
+
+WRITES = {"/api/book": book, "/api/add": add, "/api/undo": undo, "/api/cook": cook, "/api/putaway": put_away,
+          "/api/shopping": lambda req: shopping(config(), week.date(req)), "/api/save": saved,
+          **{f"/api/{f.__name__}": (lambda req, f=f: f(config(), req)) for f in (week.plan, week.swap, week.discard, week.mark)}}
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
          "/manifest.json": ("manifest.json", "application/manifest+json"), "/icon.png": ("icon.png", "image/png")}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'"
@@ -488,6 +605,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.run(state)
         if url.path == "/api/today":
             return self.run(meals_today)
+        if url.path == "/api/bought":
+            return self.run(lambda: bought(config()))
         if url.path == "/api/foods":
             return self.run(lambda: foods(urllib.parse.parse_qs(url.query).get("q", [""])[0][:64]))
         if url.path == "/api/week":
@@ -510,7 +629,7 @@ class Handler(BaseHTTPRequestHandler):
 
         def locked():
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 4096:
+            if not 0 < size <= (65536 if self.path == "/api/putaway" else 4096):
                 raise ValueError
             req = json.loads(self.rfile.read(size))
             with LOCK:

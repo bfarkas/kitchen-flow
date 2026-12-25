@@ -20,6 +20,10 @@ and under "Recent changes". Amounts never go below zero, and basics are not touc
 
 Marking a meal as cooked in Tandoor's own page does not reduce stock. Only the button does.
 
+Saving a week writes what it needs beyond the stock to Tandoor's shopping list, plus basics that are low or
+out. The app only changes entries it wrote; entries added by hand stay. Tick items in Tandoor or kitshn,
+then "Put away" books them into stock with place and date filled in.
+
 ## Run
 
     cp .env.example .env              # add the Tandoor token and your host name, then: chmod 600 .env
@@ -40,7 +44,7 @@ name, and any other one as pantry.
 
 ## Test
 
-    python3 test_app.py && python3 test_week.py
+    python3 test_app.py && python3 test_week.py && python3 test_shop.py
     cp planner.example.json planner.json && python3 planner.py --selftest   # only on a fresh checkout
 
 ## Food names
