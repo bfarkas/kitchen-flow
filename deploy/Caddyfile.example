@@ -1,0 +1,7 @@
+# Inside your *.example.com block: reachable from the home network and VPN only.
+@kitchen host kitchen.example.com
+handle @kitchen {
+	@outside not remote_ip private_ranges
+	abort @outside
+	reverse_proxy 127.0.0.1:8110
+}

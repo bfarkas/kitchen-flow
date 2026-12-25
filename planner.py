@@ -1,0 +1,361 @@
+"""Ingredient-driven meal planner on top of Tandoor.
+
+Scores recipes against the stock, fills the wanted meals one by one and deducts what each uses.
+Deterministic: same stock, recipes and settings give the same plan. Settings: planner.json.
+Stock past its date is left out until someone confirms in the app that it is still good.
+
+  python3 planner.py --start 2026-12-28                  show a plan, write nothing
+  python3 planner.py --start 2026-12-28 --write          also save it to Tandoor's meal plan
+  python3 planner.py --dinners Mon,Tue,Wed --lunches Sat  other meals than in the settings
+  python3 planner.py --start 2026-12-28 --replan 2026-12-31,2027-01-01 --write   only these days, with other recipes
+  python3 planner.py --selftest
+
+--write replaces only entries whose note starts with "[planner]". Meals entered by hand stay, count
+towards the fish/meat targets and use up stock. To keep a planned meal, delete "[planner]" from its note.
+Tag a recipe in Tandoor with the keyword "would cook" to prefer it, or "would not cook" to never see it.
+"""
+import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from zoneinfo import ZoneInfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MARK = "[planner]"
+
+
+class Planner:
+    def __init__(self, cfg):
+        self.c = cfg
+        self.staples, self.veg, self.starch = set(cfg["staples"]), set(cfg["veg"]), set(cfg["starch"])
+
+    def grams(self, amount, unit, food):
+        """Weight in grams, or None when it cannot be told."""
+        per = self.c["grams_per_piece"].get(food) if unit == "piece" else self.c["grams_per_unit"].get(unit)
+        return amount * per if per and amount else None
+
+    def group(self, r):
+        foods = {i["food"] for i in r["ings"]}
+        return next((g for g, members in self.c["groups"].items() if foods & set(members)), "veggie")
+
+    def urgency(self, s, day):
+        """1 = spoils within 3 days of the meal, 0 = keeps two weeks or longer."""
+        left = (s["best_before"] - day).days
+        return min(1, max(0, (14 - left) / 11))
+
+    def needs(self, r, stock, portions):
+        """Match ingredients to stock: what is used (food -> grams or None) and what must be bought."""
+        used, buy, free = {}, {}, {f: s["grams"] for f, s in stock.items()}
+        for i in r["ings"]:
+            f = i["food"]
+            if f in self.staples or i["optional"]:
+                continue
+            need = self.grams(i["amount"], i["unit"], f)
+            need = need and need * portions / r["servings"]
+            hit = next((x for x in [f] + self.c["stand_ins"].get(f, []) if x in free and (free[x] is None or free[x] > 1)), None)
+            amount = i["amount"] * portions / r["servings"]
+            if hit:
+                have = free[hit]
+                take = need if have is None or need is None else min(need, have)
+                if take is not None and have is not None:
+                    free[hit] = have - take
+                used[hit] = None if take is None and hit not in used else (used.get(hit) or 0) + (take or 0)
+                if need is None or have is None or need - take <= self.c["shortage_tolerance"] * need:
+                    continue
+                buy[f] = (need - take, "g")
+            else:
+                buy[f] = (amount, i["unit"])
+        return used, buy
+
+    def score(self, r, stock, day, portions, prev_starch=frozenset()):
+        c, w = self.c, self.c["weights"]
+        used, buy = self.needs(r, stock, portions)
+        # one 80 g veg portion per person counts as full use of an ingredient
+        share = {f: 0.25 if g is None else min(1, g / portions / 80) for f, g in used.items()}
+        foods = {i["food"] for i in r["ings"]}
+        starch = foods & self.starch
+        veg_g = sum(self.grams(i["amount"], i["unit"], i["food"]) or 0 for i in r["ings"] if i["food"] in self.veg) / r["servings"]
+        weekend = day.weekday() >= 5
+        t = r["minutes"]
+        parts = {
+            "solawi": min(1, sum(share[f] for f in used if stock[f]["solawi"]) / 2),
+            "spoils_soon": min(1, sum(share[f] * self.urgency(stock[f], day) for f in used) / 2),
+            "few_purchases": max(0, 1 - len(buy) / c["purchases_zero_points_at"]),
+            "time": 1 if t <= 20 else 0.7 if t <= 30 else 0.3 if t <= 45 else 0,
+            "complete_plate": (bool(starch) + (veg_g >= c["veg_grams_per_portion"]) + (self.group(r) != "veggie" or bool(foods & set(c["other_protein"])))) / 3,
+        }
+        weight = {k: w["time_weekend" if weekend else "time_weekday"] if k == "time" else w[k] for k in parts}
+        total = 100 * sum(parts[k] * weight[k] for k in parts) / sum(weight.values())
+        if starch & prev_starch:
+            total -= c["same_starch_penalty"]
+        if c["yes_keyword"] in r["keywords"]:
+            total += c["would_cook_bonus"]
+        total -= c["hard_to_buy_penalty"] * len(set(buy) & set(c["hard_to_buy"]))
+        return {"total": total, "used": used, "buy": buy, "starch": starch, "veg_g": veg_g, "parts": parts}
+
+    def sides(self, r, s, stock, day, portions):
+        out, own = {}, set(s["used"])
+        size = self.c["side_grams_per_portion"]
+        enough = lambda f, g: f in stock and f not in own and stock[f]["grams"] is not None and stock[f]["grams"] >= g * portions
+        if s["veg_g"] < self.c["veg_grams_per_portion"]:
+            opts = [f for f in stock if f in self.veg and enough(f, size["veg"])]
+            if opts:
+                f = min(opts, key=lambda f: (not stock[f]["solawi"], -self.urgency(stock[f], day), f))
+                out[f] = size["veg"] * portions
+        if not s["starch"]:
+            opts = [f for f in ("potato", "bread", "pasta") if enough(f, size[f])]
+            if opts:
+                f = min(opts, key=lambda f: (not stock[f]["solawi"], -self.urgency(stock[f], day), f))
+                out[f] = size[f] * portions
+        if self.group(r) == "veggie" and not {i["food"] for i in r["ings"]} & set(self.c["other_protein"]):
+            f = next((f for f in self.c["protein_sides"] if enough(f, size[f])), None)
+            if f:
+                out[f] = size[f] * portions
+            else:
+                s["buy"]["eggs"] = (portions, "piece")
+        return out
+
+    def deduct(self, stock, used):
+        for f, g in used.items():
+            if g and stock[f]["grams"] is not None:
+                stock[f]["grams"] -= g
+
+    def plan(self, recipes, stock, slots, fixed=(), recent=()):
+        """slots: [(date, meal)]; fixed: [(date, meal, recipe, portions, side)] that stay as they are."""
+        stock = {f: dict(s) for f, s in stock.items()}
+        portions, n = self.c["portions"], len(slots) + len(fixed)
+        target = {k: int(v * n / 7 + 0.5) for k, v in self.c["per_7_meals"].items()}
+        kind = lambda g: g if g in ("fish", "veggie") else "meat"
+        count, meats, taken, out = {"fish": 0, "meat": 0, "veggie": 0}, {}, set(recent), []
+        for *_, r, p, side in fixed:
+            g = self.group(r); count[kind(g)] += 1; meats[g] = meats.get(g, 0) + 1; taken.add(r["name"])
+            self.deduct(stock, self.needs(r, stock, p)[0])
+            self.deduct(stock, {f: min(g, stock[f]["grams"] or 0) for f, g in side.items() if f in stock})
+        prev_kind, prev_starch = None, frozenset()
+        for k, (day, meal) in enumerate(slots):
+            owed = {x: max(0, target[x] - count[x]) for x in target}
+            must = sum(owed.values()) >= len(slots) - k
+            def allowed(r, strict):
+                g = self.group(r); x = kind(g)
+                if g in self.c["skip_groups"] or self.c["no_keyword"] in r["keywords"] or r["name"] in taken or set(r["keywords"]) & set(self.c["exclude_keywords"][meal]):
+                    return False
+                if day.weekday() < 5 and r["minutes"] > self.c["max_minutes_weekday"]:
+                    return False
+                if x == "veggie":
+                    return not must
+                if not owed[x] or (x == "meat" and strict and meats.get(g, 0) >= -(-target["meat"] // 3)):
+                    return False
+                return not (strict and x == prev_kind)
+            pool = [r for r in recipes if allowed(r, True)] or [r for r in recipes if allowed(r, False)]
+            if not pool:
+                out.append((day, meal, None, None, {})); continue
+            scored = [(self.score(r, stock, day, portions, prev_starch), r) for r in pool]
+            s, r = min(scored, key=lambda x: (-round(x[0]["total"], 6), x[1]["name"]))
+            self.deduct(stock, s["used"])
+            side = self.sides(r, s, stock, day, portions)
+            self.deduct(stock, side)
+            g = self.group(r); prev_kind = kind(g); prev_starch = frozenset(s["starch"] | (set(side) & self.starch))
+            count[prev_kind] += 1; meats[g] = meats.get(g, 0) + 1; taken.add(r["name"])
+            out.append((day, meal, r, s, side))
+        return out, stock, target
+
+
+# --- Tandoor -----------------------------------------------------------------
+def api(method, path, body=None):
+    req = urllib.request.Request(os.environ.get("TANDOOR_URL", "http://127.0.0.1:8100") + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": f"Bearer {token()}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{method} {path} -> {e.code}: {e.read()[:300]!r}")
+
+
+def token():
+    if "TANDOOR_API_TOKEN" not in os.environ:
+        for line in open(os.path.join(HERE, ".env")):
+            if line.startswith("TANDOOR_API_TOKEN="):
+                os.environ["TANDOOR_API_TOKEN"] = line.split("=", 1)[1].strip().strip("'\"")
+    return os.environ["TANDOOR_API_TOKEN"]
+
+
+def pages(path):
+    out, page, sep = [], 1, "&" if "?" in path else "?"
+    while True:
+        r = api("GET", f"{path}{sep}page={page}&page_size=100")
+        out += r["results"]
+        if not r["next"]:
+            return out
+        page += 1
+
+
+def load_recipe(rid):
+    r = api("GET", f"/api/recipe/{rid}/")
+    return {"id": r["id"], "name": r["name"], "servings": r["servings"] or 1, "minutes": (r["working_time"] or 0) + (r["waiting_time"] or 0),
+            "keywords": [k["name"] for k in r["keywords"]],
+            "ings": [{"food": i["food"]["name"].lower(), "amount": float(i["amount"]), "unit": (i["unit"] or {}).get("name"), "optional": "optional" in (i["note"] or "")}
+                     for s in r["steps"] for i in s["ingredients"] if i["food"]]}
+
+
+def is_basic(e):
+    """Basics (have / low / out) carry no real amount and no date."""
+    return (e["note"] or "").startswith("basic")
+
+
+def best_before(e, cfg):
+    """(date, how): "set" in Tandoor, "estimated" from shelf life, or "none" (nobody knows)."""
+    if e["expires"]:
+        return dt.date.fromisoformat(e["expires"][:10]), "set"
+    frozen = e["inventory_location"].get("is_freezer")
+    days = 365 if frozen else cfg["shelf_days"].get(e["food"]["name"].lower())
+    if is_basic(e) or days is None:
+        return dt.date.fromisoformat(e["created_at"][:10]) + dt.timedelta(days=365), "none"
+    return dt.date.fromisoformat(e["created_at"][:10]) + dt.timedelta(days=days), "estimated"
+
+
+def stock_from(p, entries, today):
+    stock = {}
+    for e in entries:
+        f = e["food"]["name"].lower()
+        best, how = best_before(e, p.c)
+        if float(e["amount"]) <= 0 or (how != "none" and best < today):
+            continue
+        g = None if is_basic(e) else p.grams(float(e["amount"]), (e["unit"] or {}).get("name"), f)
+        s = stock.setdefault(f, {"grams": 0, "best_before": best, "solawi": False})
+        s["grams"] = None if g is None or s["grams"] is None else s["grams"] + g
+        s["best_before"] = min(s["best_before"], best)
+        s["solawi"] |= (e["note"] or "").startswith("SoLaWi")
+    return stock
+
+
+def side_of(note):
+    line = re.search(r"^Side: (.*)$", note or "", re.M)
+    return {f: float(g) for f, g in re.findall(r"([^,]+?) (\d+) g(?:, |$)", line[1])} if line else {}
+
+
+def fmt(amount, unit):
+    if not amount:
+        return ""
+    return f" {amount:.0f} {unit}" if unit in ("g", "ml") else f" {round(amount * 2 + 0.49) / 2:g} {unit or ''}".rstrip()
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("--start", type=dt.date.fromisoformat, default=dt.date.today() + dt.timedelta(days=1))
+    a.add_argument("--days", type=int, default=7)
+    a.add_argument("--dinners"); a.add_argument("--lunches")
+    a.add_argument("--replan", type=lambda s: {dt.date.fromisoformat(x) for x in s.split(",")}, default=set())
+    a.add_argument("--write", action="store_true"); a.add_argument("--selftest", action="store_true")
+    a = a.parse_args()
+    cfg = json.load(open(os.path.join(HERE, "planner.json")))
+    if a.selftest:
+        return selftest(cfg)
+    for meal, days in (("dinner", a.dinners), ("lunch", a.lunches)):
+        if days is not None:
+            cfg["meals"][meal] = [d for d in days.split(",") if d]
+        if bad := set(cfg["meals"][meal]) - set(DAYS):
+            raise SystemExit(f"unknown day(s) for {meal}: {', '.join(sorted(bad))}; use {', '.join(DAYS)}")
+    p = Planner(cfg)
+    dates = [a.start + dt.timedelta(days=i) for i in range(a.days)]
+    slots = [(d, m) for d in dates for m in ("lunch", "dinner") if DAYS[d.weekday()] in cfg["meals"][m]]
+    with ThreadPoolExecutor(6) as ex:
+        recipes = list(ex.map(load_recipe, [r["id"] for r in pages("/api/recipe/")]))
+    byid = {r["id"]: r for r in recipes}
+    since = a.start - dt.timedelta(days=cfg["no_repeat_days"])
+    entries = [e for e in pages(f"/api/meal-plan/?from_date={since}&to_date={dates[-1]}") if e["recipe"] and e["recipe"]["id"] in byid]
+    day_of = lambda e: dt.datetime.fromisoformat(e["from_date"]).astimezone(ZoneInfo("Europe/Berlin")).date()
+    inside = [e for e in entries if day_of(e) in dates]
+    mine = [e for e in inside if (e["note"] or "").startswith(MARK) and (not a.replan or day_of(e) in a.replan)]
+    fixed = [(day_of(e), e["meal_type"]["name"].lower(), byid[e["recipe"]["id"]], float(e["servings"]), side_of(e["note"])) for e in inside if e not in mine]
+    if a.replan - set(dates):
+        raise SystemExit("--replan has days outside the planned period")
+    slots = [s for s in slots if (not a.replan or s[0] in a.replan) and s not in {(d, m) for d, m, *_ in fixed}]
+    recent = {byid[e["recipe"]["id"]]["name"] for e in entries if day_of(e) < a.start}
+    recent |= {byid[e["recipe"]["id"]]["name"] for e in mine if a.replan}  # replanned days get other recipes
+    result, left, target = p.plan(recipes, stock_from(p, pages("/api/inventory-entry/"), dt.date.today()), slots, fixed, recent)
+
+    print(f"{len(recipes)} recipes, {len(slots)} meals to plan, {len(fixed)} kept, {cfg['portions']} portions; target fish {target['fish']}, meat {target['meat']}\n")
+    shopping, notes, basics = {}, [], set(cfg["pantry_starter_list"])
+    for day, meal, r, s, side in result:
+        if not r:
+            print(f"{day:%a %d %b} {meal}: nothing fits"); notes.append(None); continue
+        uses = ", ".join(sorted(s["used"])) or "nothing"
+        extra = ", ".join(f + fmt(g, "g") for f, g in side.items())
+        check = ", ".join(sorted(set(s["buy"]) & basics)) or "nothing"
+        buy = ", ".join(sorted(set(s["buy"]) - basics)) or "nothing"
+        print(f"{day:%a %d %b} {meal:6} {s['total']:3.0f}  {r['name']} ({r['minutes']} min, {p.group(r)})\n      uses: {uses}\n      side: {extra or '-'}\n      buy:  {buy}\n      check at home: {check}")
+        notes.append(f"{MARK} score {s['total']:.0f}\n\nFrom stock: {uses}\n\nSide: {extra or 'none'}\n\nTo buy: {buy}\n\nCheck at home: {check}")
+        for f, (amt, unit) in s["buy"].items():
+            shopping[(f, unit)] = shopping.get((f, unit), 0) + amt
+    for title, keep in (("Shopping", lambda f: f not in basics), ("Check at home (pantry starter list)", lambda f: f in basics)):
+        rows = [f + fmt(x, u) for (f, u), x in sorted(shopping.items(), key=lambda x: (x[0][0], x[0][1] or "")) if keep(f)]
+        print(f"\n{title}, {len({f for f, _ in shopping if keep(f)})} items:", "; ".join(rows) or "nothing")
+    print("SoLaWi left:", ", ".join(f"{f} {s['grams']:.0f} g" for f, s in sorted(left.items()) if s["solawi"] and s["grams"] and s["grams"] > 1) or "nothing")
+
+    if a.write:
+        types = {t["name"].lower(): t for t in pages("/api/meal-type/")}
+        for e in mine:
+            api("DELETE", f"/api/meal-plan/{e['id']}/")
+        for (day, meal, r, s, side), note in zip(result, notes):
+            if not r:
+                continue
+            if meal not in types:
+                types[meal] = api("POST", "/api/meal-type/", {"name": meal.capitalize(), "time": cfg["meal_times"][meal]})
+            when = dt.datetime.combine(day, dt.time.fromisoformat(cfg["meal_times"][meal]), ZoneInfo("Europe/Berlin")).isoformat()
+            api("POST", "/api/meal-plan/", {"recipe": {"id": r["id"], "name": r["name"]}, "servings": cfg["portions"], "title": "", "note": note,
+                                            "from_date": when, "to_date": when, "meal_type": types[meal]})
+        print(f"\nwritten: {sum(1 for x in result if x[2])} meals, replaced {len(mine)} earlier planner entries")
+
+
+def selftest(cfg):
+    p, mon = Planner(cfg), dt.date(2026, 12, 28)
+    rec = lambda name, minutes, *ings: {"id": 0, "name": name, "servings": 2, "minutes": minutes, "keywords": [], "ings": [{"food": f, "amount": a, "unit": u, "optional": False} for f, a, u in ings]}
+    item = lambda g, days, sol: {"grams": g, "best_before": mon + dt.timedelta(days=days), "solawi": sol}
+    stock = {"carrot": item(500, 40, True), "ham": item(500, 1, False), "cavolo nero": item(300, 40, True), "potato": item(5000, 40, True)}
+    # shortage is bought, stand-in is used, staples never count
+    used, buy = p.needs(rec("a", 20, ("carrot", 1000, "g"), ("kale", 100, "g"), ("salt", 1, "tsp"), ("lime", 1, "piece")), stock, 2)
+    assert used == {"carrot": 500, "cavolo nero": 100} and buy == {"carrot": (500, "g"), "lime": (1, "piece")}, (used, buy)
+    # spoiling food and SoLaWi produce weigh the same
+    a, b = (p.score(rec("x", 20, (f, 160, "g")), stock, mon, 2)["parts"] for f in ("carrot", "ham"))
+    assert a["solawi"] == b["spoils_soon"] > 0 and cfg["weights"]["solawi"] == cfg["weights"]["spoils_soon"]
+    # a slow dish loses more on a weekday than at the weekend
+    gap = lambda d: p.score(rec("q", 15, ("carrot", 160, "g")), stock, d, 2)["total"] - p.score(rec("s", 60, ("carrot", 160, "g")), stock, d, 2)["total"]
+    assert gap(mon) > gap(mon + dt.timedelta(days=5)) > 0
+    # targets: 7 meals -> 1 fish, 2 different meats, never two meat meals in a row, no repeats, same result twice
+    pool = [rec(f"{f} {i}", 20, (f, 200, "g")) for f in ("salmon", "chicken", "pork", "beef", "eggs", "tofu") for i in range(5)]
+    slots = [(mon + dt.timedelta(days=i), "dinner") for i in range(7)]
+    plan = p.plan(pool, stock, slots)[0]
+    g = [p.group(x[2]) for x in plan]
+    assert g.count("fish") == 1 and sum(x in ("poultry", "pork", "beef") for x in g) == 2 and len(set(x[2]["name"] for x in plan)) == 7, g
+    meat = [x in ("poultry", "pork", "beef") for x in g]
+    assert not any(m and n for m, n in zip(meat, meat[1:])) and len({x for x, m in zip(g, meat) if m}) == 2, g
+    assert plan == p.plan(pool, stock, slots)[0]
+    # a meal entered by hand counts towards the target
+    kept = p.plan(pool, stock, slots[1:], fixed=[(mon, "dinner", pool[0], 2, {"potato": 400})])[0]
+    assert "fish" not in [p.group(x[2]) for x in kept]
+    # a veggie meal without protein gets one: from stock if there is any, otherwise eggs to buy
+    dish = rec("v", 20, ("carrot", 400, "g"), ("rice", 150, "g"))
+    s = p.score(dish, stock, mon, 2)
+    assert p.sides(dish, s, stock, mon, 2) == {} and s["buy"]["eggs"] == (2, "piece")
+    assert p.sides(dish, p.score(dish, stock, mon, 2), {**stock, "tofu": item(400, 9, False)}, mon, 2) == {"tofu": 200}
+    # skipped groups are never picked
+    assert "lamb" not in [p.group(x[2]) for x in p.plan(pool + [rec("lamb", 5, ("lamb", 200, "g"), ("carrot", 400, "g"), ("ham", 200, "g"))], stock, slots)[0]]
+    # known dishes gain, hard-to-buy ingredients cost, "would not cook" is never picked
+    base, tagged = rec("t", 20, ("smoked mackerel fillets", 200, "g")), rec("t", 20, ("smoked mackerel fillets", 200, "g"))
+    tagged["keywords"] = [cfg["yes_keyword"]]
+    pts = lambda x, c=cfg: Planner(c).score(x, stock, mon, 2)["total"]
+    assert abs(pts(tagged) - pts(base) - cfg["would_cook_bonus"]) < 1e-9 and pts(base) < pts(base, {**cfg, "hard_to_buy": []})
+    no = {**plan[0][2], "keywords": [cfg["no_keyword"]]}
+    assert no["name"] not in [x[2]["name"] for x in p.plan([no if x["name"] == no["name"] else x for x in pool], stock, slots)[0]]
+    assert side_of("[planner] score 5\n\nSide: savoy cabbage 300 g, edamame 200 g\n\nTo buy: x") == {"savoy cabbage": 300, "edamame": 200} and side_of("Side: none") == {}
+    # food past its date is not planned; a new date ("still good") brings it back
+    entry = lambda expires: {"food": {"name": "Ham"}, "amount": "200", "unit": {"name": "g"}, "expires": expires, "note": "", "created_at": "2026-12-01T10:00:00",
+                             "inventory_location": {"is_freezer": False}}
+    assert stock_from(p, [entry("2026-12-27")], mon) == {} and stock_from(p, [entry("2026-12-30")], mon)["ham"]["grams"] == 200
+    # stock never goes negative
+    assert all(s["grams"] >= 0 for s in p.plan(pool, stock, slots)[1].values())
+    print("selftest ok")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,82 @@
+body{margin:0}
+a{color:#10243a}a:hover{color:#1d4b78}
+.app{--ink:#10243a;--red:#a8201a;position:relative;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:#fff;color:var(--ink);font:16px/1.35 "Atkinson Hyperlegible Next","Atkinson Hyperlegible",system-ui,sans-serif;color-scheme:light}
+.app *{box-sizing:border-box;min-width:0}
+.app button,.app input,.app select{font:inherit;color:inherit}
+.app button{border:0;background:none;cursor:pointer;padding:0;touch-action:manipulation}
+.app :focus-visible{outline:3px solid #10243a;outline-offset:2px}
+.app svg{display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.fridge{--ground:#86c1ea;--fill:#cfe6f8}
+.freezer{--ground:#b1acf0;--fill:#dedbfa}
+.pantry{--ground:#f6c953;--fill:#fde9b2}
+.cols{flex:1;display:flex;min-height:0}
+.col{flex:1;display:none;flex-direction:column;background:var(--ground);container-type:inline-size}
+.col.on{display:flex}
+.head{display:flex;align-items:center;gap:8px;padding:18px 16px 12px}
+.head h2{margin:0;font-size:36px;line-height:1.05;font-weight:800;letter-spacing:-.02em}
+.head p{margin:3px 0 0}
+.tools{display:flex;gap:8px;margin-left:auto}
+.app .tool{min-width:44px;height:44px;border-radius:12px;background:rgba(255,255,255,.55);display:grid;place-items:center;padding:0 10px;font-weight:600}
+.list{flex:1;overflow-y:auto;scrollbar-width:none;padding:0 12px 20px;-webkit-overflow-scrolling:touch}
+.list h3{margin:18px 4px 8px;font-size:16px;font-weight:600}
+.row{position:relative;display:flex;align-items:center;gap:8px;background:#fff;border-radius:12px;overflow:hidden;padding:8px 8px 8px 0;margin-bottom:6px}
+.level{position:absolute;inset:0 auto 0 0;background:var(--fill);transition:width .35s ease-out}
+.app .food{position:relative;flex:1;text-align:left;padding:2px 4px 2px 12px;min-height:48px;border-radius:8px}
+.food b{display:block;font-size:18px;line-height:1.2;font-weight:800;overflow-wrap:break-word}
+.food i{display:block;font-style:normal;font-size:14px}
+.food span{font-size:14px}
+.food .soon{color:var(--red);font-weight:600}
+.acts{position:relative;flex:none;display:grid;grid-template-columns:repeat(3,56px);gap:5px}
+.app .act{height:50px;border-radius:9px;background:rgba(16,36,58,.09);font-size:14px;line-height:1.1;font-weight:600;padding:0 4px}
+.app .act:active{background:rgba(16,36,58,.25)}
+.app .act.sel{background:var(--ink);color:#fff}
+.ask{background:#fff;border-radius:12px;padding:14px 12px 12px;margin-bottom:6px;box-shadow:inset 0 0 0 3px var(--red)}
+.ask b{font-size:18px;font-weight:800}
+.ask p{margin:2px 0 10px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.app .btn{min-height:48px;border-radius:10px;background:rgba(16,36,58,.09);font-weight:600;padding:6px 10px}
+.app .btn.main{background:var(--ink);color:#fff}
+.empty{background:rgba(255,255,255,.5);border-radius:12px;padding:16px}
+.athome{margin:14px 4px 10px;font-size:15px}
+.app .wide{width:100%;background:rgba(255,255,255,.6)}
+.toast{display:flex;align-items:center;gap:8px;background:var(--ink);color:#fff;padding:8px 8px 8px 16px}
+.toast p{flex:1;margin:0;font-size:15px}
+.app .toast button{min-height:44px;padding:0 14px;border-radius:9px;background:#fff;color:var(--ink);font-weight:600}
+.app .toast button.x{background:none;color:#fff;padding:0 10px}
+.app .toast :focus-visible{outline-color:#86c1ea}
+.nav{display:grid;grid-template-columns:repeat(4,1fr);background:#fff;padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+.app .tab{height:58px;border-radius:12px;display:grid;justify-items:center;align-content:center;gap:2px;font-size:14px;font-weight:600}
+.app .tab.on{background:var(--ground)}
+.app .add{background:var(--ink);color:#fff}
+.top{display:none}
+.shade{position:absolute;inset:0;background:rgba(16,36,58,.5);display:flex;align-items:flex-end;justify-content:center}
+.sheet{width:100%;max-width:560px;max-height:94%;overflow-y:auto;background:#fff;border-radius:20px 20px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom))}
+.sheet.tall{height:94%}
+.sheet header{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.sheet h2{flex:1;margin:0;font-size:26px;line-height:1.1;font-weight:800;letter-spacing:-.01em}
+.sheet label,.sheet .lab{display:block;font-weight:600;margin:14px 0 6px}
+.sheet input:not([type=checkbox]),.sheet select{width:100%;height:50px;border:2px solid #6b7a8a;border-radius:10px;background:#fff;padding:0 12px;font-size:18px}
+.sheet .toast{border-radius:12px;margin-top:10px}
+.hit{display:flex;width:100%;align-items:center;gap:12px;text-align:left}
+.app .hit{min-height:62px;border-bottom:1px solid #d3d9e0;padding:8px 2px}
+.hit b{display:block;font-size:18px}
+.hit small{display:block;font-size:14px}
+.hit span{flex:1}
+.dot{flex:none;width:40px;height:40px;border-radius:10px;background:var(--ground);display:grid;place-items:center}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px}
+.app .seg .btn.sel{background:var(--ink);color:#fff}
+.sheet .tick{display:flex;align-items:center;gap:12px;margin:0;min-height:50px;font-weight:400;border-bottom:1px solid #d3d9e0}
+.tick input{flex:none;width:24px;height:24px;accent-color:#10243a}
+@container (max-width:340px){.row{flex-direction:column;align-items:stretch;padding:8px}.app .food{padding-left:4px}.acts{grid-template-columns:repeat(3,1fr)}}
+@media(min-width:700px){
+.col{display:flex}.nav{display:none}.col .tools{display:none}
+.top{display:flex;align-items:center;gap:8px;padding:12px 16px}
+.top h1{margin:0;flex:1;font-size:24px;font-weight:800;letter-spacing:-.01em}
+.app .top .tool{background:rgba(16,36,58,.09)}
+.app .top .add{display:flex;align-items:center;gap:8px;height:48px;border-radius:12px;padding:0 20px 0 14px;font-weight:600}
+.shade{align-items:center}.sheet{border-radius:20px;max-height:88%}.sheet.tall{height:80%}
+.page-toast{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);width:min(560px,92%);border-radius:14px}
+}
+@media(prefers-reduced-motion:reduce){.level{transition:none}}
+.app button:disabled{opacity:.5}
+[hidden]{display:none!important}

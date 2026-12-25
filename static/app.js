@@ -1,0 +1,183 @@
+'use strict';
+const PLACES = { fridge: 'Fridge', freezer: 'Freezer', pantry: 'Pantry' };
+const ICONS = {
+  fridge: 'M6 3h12v18H6zM6 10h12M9 6v1.500M9 13v3', freezer: 'M12 3v18M4.200 7.500l15.600 9M19.800 7.500l-15.600 9M9.500 4.500L12 7l2.500-2.500M9.500 19.500L12 17l2.500 2.500',
+  pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
+};
+const app = document.getElementById('app');
+const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', hits: [], draft: null, busy: false };
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
+const btn = (act, label, cls = 'btn', extra = '') => `<button class="${cls}" data-act="${act}" ${extra}${ui.busy ? ' disabled' : ''}>${label}</button>`;
+const nice = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: new Date(iso) - Date.now() > 330 * 864e5 ? 'numeric' : undefined });
+const num = (n) => String(Math.round(n * 100) / 100);
+const amount = (e) => {
+  const text = e.unit === 'g' && e.amount >= 1000 ? `${num(e.amount / 1000)} kg` : e.unit === 'ml' && e.amount >= 1000 ? `${num(e.amount / 1000)} l`
+    : `${num(e.amount)} ${e.unit === 'piece' && e.amount > 1 ? 'pieces' : e.unit === 'package' && e.amount > 1 ? 'packages' : e.unit || ''}`;
+  return (e.guessed ? 'about ' : '') + text.trim();
+};
+const when = (e) => {
+  if (e.days === null) return 'no date';
+  const about = e.estimated ? 'about ' : '';
+  if (e.days < 0) return 'past its date';
+  if (e.days === 0) return 'use today';
+  return e.days <= 14 ? `${about}${e.days} day${e.days === 1 ? '' : 's'} left` : `until ${about}${nice(e.date)}`;
+};
+
+function row(e) {
+  const fill = e.basic ? { have: 100, low: 25, out: 0 }[e.state] : Math.min(100, 100 * e.amount / (e.full || 1));
+  const label = e.basic
+    ? `<span>${{ have: '', low: 'Running low', out: 'Out' }[e.state]}</span>`
+    : `<span>${esc(amount(e))}, </span><span class="${e.days !== null && e.days <= 3 ? 'soon' : ''}">${esc(when(e))}</span>`;
+  const on = `data-id="${e.id}" aria-label`;
+  const act = (a, text) => btn(a, text, 'act', `${on}="${esc(text + ': ' + e.food)}"`);
+  const set = (a, text) => btn(a, text, 'act' + (e.state === a ? ' sel' : ''), `data-id="${e.id}" aria-pressed="${e.state === a}"`);
+  const acts = e.basic ? set('have', 'Have it') + set('low', 'Low') + set('out', 'Out')
+    : act('used', 'Used up') + act('half', 'Half left') + act('move', e.place === 'freezer' ? 'To fridge' : 'To freezer');
+  return `<div class="row"><div class="level" style="width:${fill}%"></div>${btn('open', `<b>${esc(e.food)}</b>${label}`, 'food', `data-id="${e.id}"`)}<div class="acts">${acts}</div></div>`;
+}
+
+function column(place) {
+  const mine = ui.data.entries.filter((e) => e.place === place);
+  const rows = mine.filter((e) => !e.basic).sort((a, b) => (a.days ?? 99999) - (b.days ?? 99999) || a.food.localeCompare(b.food));
+  const basics = mine.filter((e) => e.basic).sort((a, b) => a.food.localeCompare(b.food));
+  const past = rows.filter((e) => e.days !== null && e.days < 0);
+  const rest = rows.filter((e) => !past.includes(e));
+  const soon = rest.filter((e) => e.days !== null && e.days <= 3).length;
+  const ask = past.map((e) => `<div class="ask"><b>Is the ${esc(e.food)} still good?</b><p>${esc(amount(e))}. Best before ${e.estimated ? 'about ' : ''}${nice(e.date)}.</p>
+    <div class="two">${btn('toss', 'Throw away', 'btn', `data-id="${e.id}"`)}${btn('good', 'Still good', 'btn main', `data-id="${e.id}"`)}</div></div>`).join('');
+  return `<section class="col ${place}${ui.place === place ? ' on' : ''}" aria-label="${PLACES[place]}">
+    <div class="head"><div><h2>${PLACES[place]}</h2><p>${soon ? soon + ' to use soon' : past.length ? past.length + ' to check' : 'Nothing urgent'}</p></div>
+      <div class="tools">${btn('log', svg('log'), 'tool', 'aria-label="Recent changes"')}</div></div>
+    <div class="list" data-scroll="${place}">${ask}${rest.map(row).join('')}
+      ${rows.length ? '' : '<div class="empty">Nothing here with an amount. Tap Add to put something in.</div>'}
+      ${basics.length ? '<h3>Basics, no amounts needed</h3>' + basics.map(row).join('') : ''}
+      ${place === 'pantry' ? `<p class="athome">Always counted as at home: ${esc(ui.data.staples.join(', '))}.</p>${btn('basics', 'Tick more basics', 'btn wide')}` : ''}
+    </div></section>`;
+}
+
+const toast = (cls) => !ui.toast ? '' : `<div class="toast ${cls}"><p>${esc(ui.toast.text)}</p>
+  ${ui.sheet === 'add' && ui.toast.entry ? btn('change', 'Change', '') : ''}${ui.toast.log ? btn('undo', 'Undo', '', `data-log="${ui.toast.log}"`) : ''}${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>`;
+const sheet = (label, close, body, tall = '') => `<div class="shade"><div class="sheet ${tall}" role="dialog" aria-modal="true" aria-label="${label}">
+  <header><h2>${label}</h2>${btn('close', close)}</header>${ui.error ? `<div class="ask" role="alert">${esc(ui.error)}</div>` : ''}${body}</div></div>`;
+
+function hitList() {
+  const hits = ui.hits.map((h, i) => btn('add', `<span><b>${esc(h.food)}</b></span><small>${h.basic ? 'Basic' : esc(`${amount(h)}${h.days ? ', ' + h.days + ' days' : ''}`)}</small><div class="dot">${svg(h.place)}</div>`, `hit ${h.place}`, `data-hit="${i}"`)).join('');
+  const q = ui.q.trim();
+  const fresh = q && !ui.hits.some((h) => h.food.toLowerCase() === q.toLowerCase());
+  return `<div class="lab">${!q ? 'Bought often' : hits ? 'Tap to add' : 'Not known yet'}</div>${hits}${fresh ? btn('new', `Add “${esc(q)}” as a new food`, 'btn wide') : ''}`;
+}
+
+function editSheet() {
+  const d = ui.draft;
+  const seg = (field, value, text) => btn('set', text, 'btn' + (d[field] === value ? ' sel' : ''), `data-field="${field}" data-value="${value}" aria-pressed="${d[field] === value}"`);
+  const units = [...new Set([...ui.data.units, d.unit].filter(Boolean))];
+  return sheet(esc(d.food), 'Cancel', `<div class="lab">Place</div><div class="seg">${Object.entries(PLACES).map(([k, v]) => seg('place', k, v)).join('')}</div>
+    <div class="lab">Keep track of</div><div class="seg">${seg('basic', false, 'Amount and date')}${seg('basic', true, 'Have, low or out')}</div>
+    ${d.basic ? '' : `<div class="two"><div><label for="amount">Amount</label><input id="amount" data-field="amount" type="number" inputmode="decimal" min="0" step="any" value="${esc(d.amount)}"></div>
+      <div><label for="unit">Unit</label><select id="unit" data-field="unit">${units.map((u) => `<option${u === d.unit ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select></div></div>
+      <label for="best-before">Best before (optional)</label><input id="best-before" data-field="expires" type="date" value="${esc(d.expires)}">`}
+    ${btn('save', 'Save', 'btn main wide', 'style="margin-top:20px"')}`);
+}
+
+function sheets() {
+  if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}">${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
+  if (ui.sheet === 'edit') return editSheet();
+  if (ui.sheet === 'log') {
+    const log = ui.data.log.map((l) => `<div class="hit" style="min-height:60px;border-bottom:1px solid #d3d9e0"><span>${esc(l.text)}<small>${nice(l.time.slice(0, 10))}, ${l.time.slice(11, 16)}</small></span>${btn('undo', 'Undo', 'btn', `data-log="${l.id}"`)}</div>`).join('');
+    return sheet('Recent changes', 'Close', log || '<p>No changes yet. Everything you tap shows up here, and you can undo it.</p>');
+  }
+  if (ui.sheet === 'basics') return sheet('Which basics do you keep?', 'Done', ui.data.basics.map((n) => btn('tick', `<span><b>${esc(n)}</b></span><small>Add</small>`, 'hit', `data-name="${esc(n)}"`)).join('') || '<p>All listed.</p>');
+  return '';
+}
+
+function render() {
+  const scroll = {};
+  app.querySelectorAll('[data-scroll]').forEach((el) => { scroll[el.dataset.scroll] = el.scrollTop; });
+  if (!ui.data) {
+    app.innerHTML = `<div class="head"><div><h2>Kitchen</h2><p role="status">${esc(ui.error || 'Loading…')}</p></div></div>${ui.error ? btn('reload', 'Try again', 'btn wide') : ''}`;
+    return;
+  }
+  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
+    <main class="cols">${Object.keys(PLACES).map(column).join('')}</main>
+    <div aria-live="polite">${ui.sheet ? '' : (ui.error ? `<div class="toast page-toast" role="alert"><p>${esc(ui.error)}</p>${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>` : toast('page-toast'))}</div>
+    <nav class="nav" aria-label="Places">${Object.entries(PLACES).map(([k, v]) => btn('tab', svg(k) + v, `tab ${k}${ui.place === k ? ' on' : ''}`, `data-place="${k}" aria-pressed="${ui.place === k}"`)).join('')}${btn('openAdd', svg('plus') + 'Add', 'tab add')}</nav>
+    ${sheets()}`;
+  app.querySelectorAll('[data-scroll]').forEach((el) => { el.scrollTop = scroll[el.dataset.scroll] || 0; });
+}
+
+async function call(path, body) {
+  const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Kitchen': '1' }, body: JSON.stringify(body) } : {}).catch(() => null);
+  if (!res) throw new Error('No connection. Check before you tap again.');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'That did not work');
+  return data;
+}
+
+async function load() {
+  try { ui.data = await call('/api/state'); } catch (e) { ui.error = e.message; }
+  render();
+}
+
+// One booking at a time: buttons stay off until Tandoor answered and the list is fresh.
+async function write(path, body, after) {
+  if (ui.busy) return;
+  ui.busy = true; ui.error = ''; render();
+  try {
+    ui.toast = await call(path, body);
+    if (after) after(ui.toast);
+  } catch (e) { ui.error = e.message; ui.toast = null; }
+  try { ui.data = await call('/api/state'); } catch (e) { ui.error = ui.error || e.message; }
+  ui.busy = false; render();
+}
+
+let searching = 0;
+async function search() {
+  const mine = ++searching;
+  try {
+    const hits = await call('/api/foods?q=' + encodeURIComponent(ui.q.trim()));
+    if (mine !== searching) return;
+    ui.hits = hits;
+  } catch (e) { ui.error = e.message; }
+  const box = document.getElementById('hits');
+  if (box) box.innerHTML = hitList();
+}
+
+function edit(e) {
+  ui.sheet = 'edit';
+  ui.draft = { id: e.id, food: e.food, place: e.place, basic: e.basic, state: e.state || 'have', amount: e.basic ? 1 : num(e.amount), unit: e.unit || 'piece', expires: e.expires || '' };
+}
+
+app.addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-act]');
+  if (!b) return;
+  const { act, id, log, hit, name, place, field, value } = b.dataset;
+  const added = (t) => { const e = t.entry; ui.q = ''; searching++; if (e) setTimeout(search); };
+  if (['used', 'half', 'move', 'toss', 'good', 'have', 'low', 'out'].includes(act)) return write('/api/book', { id: +id, action: act });
+  if (act === 'undo') return write('/api/undo', { log: +log });
+  if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added);
+  if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added);
+  if (act === 'tick') return write('/api/add', { name, place: 'pantry', basic: true });
+  if (act === 'save') return write('/api/book', { ...ui.draft, action: 'edit' }, () => { ui.place = ui.draft.place; ui.sheet = null; });
+  ui.error = '';
+  if (act === 'reload') load();
+  else if (act === 'tab') ui.place = place;
+  else if (act === 'dismiss') ui.toast = null;
+  else if (act === 'close') { ui.sheet = null; ui.toast = null; }
+  else if (act === 'open') edit(ui.data.entries.find((e) => e.id === +id));
+  else if (act === 'change') { const e = ui.data.entries.find((x) => x.id === ui.toast.entry); if (e) edit(e); }
+  else if (act === 'set') ui.draft[field] = field === 'basic' ? value === 'true' : value;
+  else if (act === 'log' || act === 'basics') { ui.sheet = act; ui.toast = null; }
+  else if (act === 'openAdd') { ui.sheet = 'add'; ui.q = ''; ui.hits = []; ui.toast = null; }
+  render();
+  if (act === 'openAdd') { document.getElementById('search').focus(); search(); }
+});
+app.addEventListener('input', (ev) => {
+  if (ev.target.id === 'search') { ui.q = ev.target.value; search(); }
+  else if (ev.target.dataset.field) ui.draft[ev.target.dataset.field] = ev.target.value;
+});
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); } });
+// The other phone may have booked something meanwhile.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui.sheet && !ui.busy) { ui.toast = null; load(); } });
+load();

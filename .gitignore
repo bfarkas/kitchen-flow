@@ -1,0 +1,4 @@
+.env
+planner.json
+data/
+__pycache__/

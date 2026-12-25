@@ -1,0 +1,16 @@
+services:
+  kitchen:
+    build: .
+    image: kitchen-flow:latest
+    container_name: kitchen-flow
+    restart: unless-stopped
+    network_mode: host          # to reach Tandoor on 127.0.0.1; the app itself binds 127.0.0.1 only
+    env_file: .env
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      - ./planner.json:/app/planner.json:ro
+      - ./data:/app/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
