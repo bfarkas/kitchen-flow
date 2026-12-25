@@ -6,6 +6,8 @@
   "yes_keyword": "would cook",
   "no_keyword": "would not cook",
   "would_cook_bonus": 25,
+  "kids_keyword": "Kids favorite",
+  "kids_favorite_bonus": 20,
   "hard_to_buy_penalty": 25,
   "hard_to_buy": ["smoked mackerel fillets"],
   "skip_groups": ["lamb"],

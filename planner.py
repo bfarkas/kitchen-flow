@@ -14,6 +14,7 @@ Foods match by ID, and German and English names count as the same food (names.py
 --write replaces only entries whose note starts with "[planner]". Meals entered by hand stay, count
 towards the fish/meat targets and use up stock. To keep a planned meal, delete "[planner]" from its note.
 Tag a recipe in Tandoor with the keyword "would cook" to prefer it, or "would not cook" to never see it.
+Tag it "Kids favorite" to prefer it even more (kids_favorite_bonus in planner.json).
 """
 import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -92,6 +93,8 @@ class Planner:
             total -= c["same_starch_penalty"]
         if c["yes_keyword"] in r["keywords"]:
             total += c["would_cook_bonus"]
+        if c["kids_keyword"].lower() in (k.lower() for k in r["keywords"]):
+            total += c["kids_favorite_bonus"]
         total -= c["hard_to_buy_penalty"] * len(set(buy) & set(c["hard_to_buy"]))
         return {"total": total, "used": used, "buy": buy, "starch": starch, "veg_g": veg_g, "parts": parts}
 
@@ -348,6 +351,9 @@ def selftest(cfg):
     tagged["keywords"] = [cfg["yes_keyword"]]
     pts = lambda x, c=cfg: Planner(c).score(x, stock, mon, 2)["total"]
     assert abs(pts(tagged) - pts(base) - cfg["would_cook_bonus"]) < 1e-9 and pts(base) < pts(base, {**cfg, "hard_to_buy": []})
+    # a kids' favourite ranks higher than the same recipe without the tag, however the tag is capitalised
+    loved = {**base, "keywords": [cfg["kids_keyword"].upper()]}
+    assert cfg["kids_favorite_bonus"] > 0 and abs(pts(loved) - pts(base) - cfg["kids_favorite_bonus"]) < 1e-9
     no = {**plan[0][2], "keywords": [cfg["no_keyword"]]}
     assert no["name"] not in [x[2]["name"] for x in p.plan([no if x["name"] == no["name"] else x for x in pool], stock, slots)[0]]
     assert side_of("[planner] score 5\n\nSide: savoy cabbage 300 g, edamame 200 g\n\nTo buy: x") == {"savoy cabbage": 300, "edamame": 200} and side_of("Side: none") == {}
