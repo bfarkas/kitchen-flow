@@ -1,4 +1,7 @@
 *
 !app.py
 !planner.py
+!names.py
+!seed_names.py
+!food_names.json
 !static

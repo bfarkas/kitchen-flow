@@ -3,6 +3,7 @@
 Scores recipes against the stock, fills the wanted meals one by one and deducts what each uses.
 Deterministic: same stock, recipes and settings give the same plan. Settings: planner.json.
 Stock past its date is left out until someone confirms in the app that it is still good.
+Foods match by ID, and German and English names count as the same food (names.py).
 
   python3 planner.py --start 2026-12-28                  show a plan, write nothing
   python3 planner.py --start 2026-12-28 --write          also save it to Tandoor's meal plan
@@ -17,6 +18,8 @@ Tag a recipe in Tandoor with the keyword "would cook" to prefer it, or "would no
 import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
+
+import names
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -193,7 +196,7 @@ def load_recipe(rid):
     r = api("GET", f"/api/recipe/{rid}/")
     return {"id": r["id"], "name": r["name"], "servings": r["servings"] or 1, "minutes": (r["working_time"] or 0) + (r["waiting_time"] or 0),
             "keywords": [k["name"] for k in r["keywords"]],
-            "ings": [{"food": i["food"]["name"].lower(), "amount": float(i["amount"]), "unit": (i["unit"] or {}).get("name"), "optional": "optional" in (i["note"] or "")}
+            "ings": [{"food": names.key(i["food"]), "amount": float(i["amount"]), "unit": (i["unit"] or {}).get("name"), "optional": "optional" in (i["note"] or "")}
                      for s in r["steps"] for i in s["ingredients"] if i["food"]]}
 
 
@@ -207,7 +210,7 @@ def best_before(e, cfg):
     if e["expires"]:
         return dt.date.fromisoformat(e["expires"][:10]), "set"
     frozen = e["inventory_location"].get("is_freezer")
-    days = 365 if frozen else cfg["shelf_days"].get(e["food"]["name"].lower())
+    days = 365 if frozen else cfg["shelf_days"].get(names.key(e["food"]))
     if is_basic(e) or days is None:
         return dt.date.fromisoformat(e["created_at"][:10]) + dt.timedelta(days=365), "none"
     return dt.date.fromisoformat(e["created_at"][:10]) + dt.timedelta(days=days), "estimated"
@@ -216,7 +219,7 @@ def best_before(e, cfg):
 def stock_from(p, entries, today):
     stock = {}
     for e in entries:
-        f = e["food"]["name"].lower()
+        f = names.key(e["food"])
         best, how = best_before(e, p.c)
         if float(e["amount"]) <= 0 or (how != "none" and best < today):
             continue
@@ -230,7 +233,7 @@ def stock_from(p, entries, today):
 
 def side_of(note):
     line = re.search(r"^Side: (.*)$", note or "", re.M)
-    return {f: float(g) for f, g in re.findall(r"([^,]+?) (\d+) g(?:, |$)", line[1])} if line else {}
+    return {names.canon(f): float(g) for f, g in re.findall(r"([^,]+?) (\d+) g(?:, |$)", line[1])} if line else {}
 
 
 def fmt(amount, unit):
@@ -352,6 +355,11 @@ def selftest(cfg):
     entry = lambda expires: {"food": {"name": "Ham"}, "amount": "200", "unit": {"name": "g"}, "expires": expires, "note": "", "created_at": "2026-12-01T10:00:00",
                              "inventory_location": {"is_freezer": False}}
     assert stock_from(p, [entry("2026-12-27")], mon) == {} and stock_from(p, [entry("2026-12-30")], mon)["ham"]["grams"] == 200
+    # a German and an English name are one food, in stock and in a recipe
+    wirsing = {"food": {"name": "Wirsing"}, "amount": "500", "unit": {"name": "g"}, "expires": "2027-01-30", "note": "", "created_at": "2026-12-01T10:00:00",
+               "inventory_location": {"is_freezer": False}}
+    have = stock_from(p, [wirsing], mon)
+    assert p.needs(rec("w", 20, (names.key({"name": "savoy cabbage"}), 300, "g")), have, 2) == ({"savoy cabbage": 300}, {}), have
     # stock never goes negative
     assert all(s["grams"] >= 0 for s in p.plan(pool, stock, slots)[1].values())
     print("selftest ok")

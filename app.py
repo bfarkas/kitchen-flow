@@ -1,8 +1,8 @@
 """Kitchen stock page on top of Tandoor. Stock lives in Tandoor; the app only keeps an undo journal."""
-import datetime as dt, json, os, sqlite3, threading, urllib.parse
+import datetime as dt, json, os, sqlite3, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import planner
+import names, planner
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATES = {"have": 1.0, "low": 0.25, "out": 0.0}
@@ -22,7 +22,7 @@ def config():
 
 
 def journal():
-    db = sqlite3.connect(os.environ.get("JOURNAL", os.path.join(HERE, "data", "journal.db")))
+    db = sqlite3.connect(names.database())
     db.execute("CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, entry INTEGER, text TEXT, before TEXT, after TEXT, undone INTEGER DEFAULT 0)")
     return db
 
@@ -72,11 +72,39 @@ def visible(e):
     return float(e["amount"]) > 0 or planner.is_basic(e)
 
 
+def named(food):
+    """What the page shows: the English name as "food", the German one as "de"."""
+    de, en = names.pair(food)
+    return {"food": en, "de": de}
+
+
+FOODS = {"at": 0, "list": []}
+
+
+def all_foods():
+    """Tandoor takes seconds to list its foods, so keep the list for a while."""
+    if not FOODS["list"] or time.monotonic() - FOODS["at"] > 600:
+        FOODS.update(at=time.monotonic(), list=pages("/api/food/"))
+    return FOODS["list"]
+
+
+def preference(known):
+    """Which of two foods with the same name to use: one that was in stock, else the English entry."""
+    return lambda f: (f["id"] not in known, f["name"].lower() != names.key(f), f["id"])
+
+
+def name_food(food_id, req):
+    de, en = (str(req.get(k) or "").strip()[:128] for k in ("de", "en"))
+    db = names.connect()
+    db.execute("INSERT OR REPLACE INTO names VALUES (?,?,?)", (food_id, de, en))
+    db.commit()
+
+
 def view(e, cfg, fulls):
     basic = planner.is_basic(e)
     best, how = planner.best_before(e, cfg)
     amount, u = float(e["amount"]), (e["unit"] or {}).get("name")
-    return {"id": e["id"], "food": e["food"]["name"], "place": kind(e["inventory_location"]), "amount": round(amount, 4), "unit": u,
+    return {"id": e["id"], **named(e["food"]), "food_id": e["food"]["id"], "place": kind(e["inventory_location"]), "amount": round(amount, 4), "unit": u,
             "full": max([amount] + fulls.get((e["id"], u), [])), "basic": basic,
             "state": next((k for k, v in sorted(STATES.items(), key=lambda x: x[1]) if amount <= v), "have") if basic else None,
             "expires": e["expires"] and e["expires"][:10], "date": None if how == "none" else best.isoformat(),
@@ -92,9 +120,9 @@ def state():
         fulls.setdefault((entry, (b["unit"] or {}).get("name")), []).append(b["amount"])
     log = [{"id": i, "time": ts, "text": text} for i, ts, text in db.execute("SELECT id, ts, text FROM log WHERE undone = 0 ORDER BY id DESC LIMIT 20")]
     entries = [view(e, cfg, fulls) for e in pages(ENTRIES + "?empty=true") if visible(e)]
-    have = {e["food"].lower() for e in entries}
-    return {"entries": entries, "log": log, "staples": cfg["staples"],
-            "basics": [n for n in cfg["pantry_starter_list"] if n.lower() not in have],
+    have = {names.canon(e["food"]) for e in entries}
+    return {"entries": entries, "log": log, "staples": [named({"name": n}) for n in cfg["staples"]],
+            "basics": [named({"name": n}) for n in cfg["pantry_starter_list"] if names.canon(n) not in have],
             "units": ["g", "ml", "piece", "package", "tbsp"]}
 
 
@@ -133,6 +161,8 @@ def book(req):
         change, text = {"amount": STATES[action]}, f"{name}: {'have it' if action == 'have' else 'running low' if action == 'low' else 'out'}"
     elif action == "edit":
         change = fields(req, before)
+        if "de" in req or "en" in req:
+            name_food(e["food"]["id"], req)
         text = f"{name} changed"
     else:
         raise Refused("That button does not fit this entry any more")
@@ -174,9 +204,9 @@ def last_time(entries, cfg):
         if e["expires"] and not e["inventory_location"]["is_freezer"]:
             days = (dt.date.fromisoformat(e["expires"][:10]) - dt.date.fromisoformat(e["created_at"][:10])).days
         old = out.get(food["id"], {})
-        out[food["id"]] = {"food_id": food["id"], "food": food["name"], "place": kind(e["inventory_location"]), "basic": basic,
+        out[food["id"]] = {"food_id": food["id"], **named(food), "place": kind(e["inventory_location"]), "basic": basic,
                            "amount": float(e["amount"]) or old.get("amount") or 1, "unit": (e["unit"] or {}).get("name"),
-                           "days": days if days and days > 0 else old.get("days") or cfg["shelf_days"].get(food["name"].lower()),
+                           "days": days if days and days > 0 else old.get("days") or cfg["shelf_days"].get(names.key(food)),
                            "times": old.get("times", 0) + 1}
     return out
 
@@ -186,34 +216,38 @@ def foods(q):
     known = last_time(pages(ENTRIES + "?empty=true"), cfg)
     if not q:
         return sorted(known.values(), key=lambda f: (-f["times"], f["food"]))[:6]
-    found = api("GET", "/api/food/?" + urllib.parse.urlencode({"query": q, "page_size": 20}))["results"]
-    rank = lambda f: (not f["name"].lower().startswith(q.lower()), f["id"] not in known, f["name"].lower())
-    return [known.get(f["id"]) or {"food_id": f["id"], "food": f["name"], "place": "fridge", "basic": False, "amount": 1, "unit": "piece",
-                                   "days": cfg["shelf_days"].get(f["name"].lower())} for f in sorted(found, key=rank)[:6]]
+    want, best = q.casefold(), {}
+    for f in sorted(all_foods(), key=preference(known)):
+        hit = [n for n in (f["name"], *names.pair(f)) if n and want in n.casefold()]
+        if hit:
+            best.setdefault(names.key(f), (not any(n.casefold().startswith(want) for n in hit), f["id"] not in known, f["name"].lower(), f))
+    return [known.get(f["id"]) or {"food_id": f["id"], **named(f), "place": "fridge", "basic": False, "amount": 1, "unit": "piece",
+                                   "days": cfg["shelf_days"].get(names.key(f))} for *_, f in sorted(best.values(), key=lambda x: x[:3])[:6]]
 
 
 def add(req):
     cfg = config()
+    entries = pages(ENTRIES + "?empty=true")
     if req.get("food_id"):
         food = api("GET", f"/api/food/{int(req['food_id'])}/")
-        food = {"id": food["id"], "name": food["name"], "plural_name": food.get("plural_name")}
     else:
         name = str(req.get("name") or "").strip()[:128]
         if not name:
             raise Refused("The food needs a name")
-        found = api("GET", "/api/food/?" + urllib.parse.urlencode({"query": name, "page_size": 100}))["results"]
-        hit = next((f for f in found if f["name"].lower() == name.lower()), None)
-        food = {"id": hit["id"], "name": hit["name"], "plural_name": hit.get("plural_name")} if hit else {"name": name}
-    entries = pages(ENTRIES + "?empty=true")
+        FOODS["list"] = []  # it may be new since the list was read
+        same_name = [f for f in all_foods() if names.key(f) == names.canon(name) or f["name"].lower() == name.lower()]
+        food = min(same_name, key=preference({e["food"]["id"] for e in entries}), default={"name": name})
+        FOODS["list"] = []
+    food = {k: food[k] for k in ("id", "name", "plural_name") if k in food}
     last = last_time(entries, cfg).get(food.get("id"), {})
-    values = {"place": "fridge", "basic": False, "amount": 1, "unit": "piece", "days": cfg["shelf_days"].get(food["name"].lower()), **last}
+    values = {"place": "fridge", "basic": False, "amount": 1, "unit": "piece", "days": cfg["shelf_days"].get(names.key(food)), **last}
     if "days" in values and values["days"] and values["place"] != "freezer":
         values["expires"] = (today() + dt.timedelta(days=values["days"])).isoformat()
     values.update({k: req[k] for k in ("place", "basic", "amount", "unit", "expires") if k in req})
     if values["place"] == "freezer" and "expires" not in req:
         values["expires"] = (today() + dt.timedelta(days=cfg.get("freezer_days", 90))).isoformat()
     # a basic exists once: adding it again means "have it"
-    old = values["basic"] and next((e for e in entries if e["food"]["id"] == food.get("id") and planner.is_basic(e)), None)
+    old = values["basic"] and next((e for e in entries if names.key(e["food"]) == names.key(food) and planner.is_basic(e)), None)
     if old:
         return book({"id": old["id"], "action": "have"})
     data = fields(values, None)

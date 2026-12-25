@@ -31,6 +31,16 @@ name, and any other one as pantry.
     python3 test_app.py
     cp planner.example.json planner.json && python3 planner.py --selftest   # only on a fresh checkout
 
+## Food names
+
+Tandoor has one name per food. The app keeps a German and an English name per food ID in `data/`, and
+foods with the same English name count as one, so "Wirsing" matches "savoy cabbage". Fill the names once:
+
+    git clone --depth 1 https://github.com/TandoorRecipes/open-tandoor-data /tmp/od
+    docker compose run --rm -T -v /tmp/od/build:/od:ro kitchen python3 seed_names.py /od
+
+`food_names.json` (English to German) covers foods without a stored name. Names can be changed in the app.
+
 ## How stock is stored
 
 * Used up sets the amount to 0; the entry and Tandoor's history stay.

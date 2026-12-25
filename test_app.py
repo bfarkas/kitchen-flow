@@ -52,6 +52,8 @@ class Fake:
             return PLACES
         if "unit" in path:
             return self.units
+        if "/food/" in path:
+            return copy.deepcopy(list(self.foods.values()))
         return copy.deepcopy(list(self.entries.values()))
 
 
@@ -59,6 +61,7 @@ class Stock(unittest.TestCase):
     def setUp(self):
         self.t = Fake()
         app.api, app.pages = self.t.api, self.t.pages
+        app.FOODS["list"] = []
         if os.path.exists(os.environ["JOURNAL"]):
             os.remove(os.environ["JOURNAL"])
 
@@ -129,6 +132,19 @@ class Stock(unittest.TestCase):
         self.assertEqual(planner.stock_from(p, self.t.pages("entry"), TODAY), {})
         app.book({"id": eid, "action": "good"})
         self.assertIn("ham", planner.stock_from(p, self.t.pages("entry"), TODAY))
+
+    def test_german_and_english_names_are_one_food(self):
+        self.t.foods[3] = {"id": 3, "name": "savoy cabbage"}
+        for q in ("Wirsing", "savoy cabbage"):
+            self.assertEqual([(h["food_id"], h["de"]) for h in app.foods(q)], [(3, "Wirsing")], q)
+        eid = app.add({"name": "Wirsing"})["entry"]
+        self.assertEqual(self.t.entries[eid]["food"]["id"], 3)
+
+    def test_a_name_typed_in_the_app_is_stored_per_food(self):
+        eid = self.t.entry(1, 200)
+        app.book({"id": eid, "action": "edit", "place": "fridge", "amount": 200, "unit": "g", "de": "Kochschinken", "en": "ham"})
+        self.assertEqual(app.state()["entries"][0]["de"], "Kochschinken")
+        self.assertEqual([h["food_id"] for h in app.foods("kochsch")], [1])
 
     def test_two_phones_at_once_both_count_and_foreign_pages_are_refused(self):
         eid = self.t.entry(1, 400)

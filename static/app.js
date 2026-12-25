@@ -5,12 +5,16 @@ const ICONS = {
   pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
 };
 const app = document.getElementById('app');
-const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', hits: [], draft: null, busy: false };
+const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', hits: [], draft: null, busy: false, lang: localStorage.getItem('lang') || 'de' };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
 const btn = (act, label, cls = 'btn', extra = '') => `<button class="${cls}" data-act="${act}" ${extra}${ui.busy ? ' disabled' : ''}>${label}</button>`;
 const nice = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: new Date(iso) - Date.now() > 330 * 864e5 ? 'numeric' : undefined });
+const first = (e) => (ui.lang === 'de' && e.de) || e.food;
+const second = (e) => { const other = ui.lang === 'de' ? e.food : e.de; return other && other.toLowerCase() !== first(e).toLowerCase() ? other : ''; };
+const title = (e) => `<b>${esc(first(e))}</b>${second(e) ? `<i>${esc(second(e))}</i>` : ''}`;
+const langBtn = () => btn('lang', ui.lang.toUpperCase(), 'tool', `aria-label="Names in ${ui.lang === 'de' ? 'German' : 'English'} first. Switch"`);
 const num = (n) => String(Math.round(n * 100) / 100);
 const amount = (e) => {
   const text = e.unit === 'g' && e.amount >= 1000 ? `${num(e.amount / 1000)} kg` : e.unit === 'ml' && e.amount >= 1000 ? `${num(e.amount / 1000)} l`
@@ -31,29 +35,29 @@ function row(e) {
     ? `<span>${{ have: '', low: 'Running low', out: 'Out' }[e.state]}</span>`
     : `<span>${esc(amount(e))}, </span><span class="${e.days !== null && e.days <= 3 ? 'soon' : ''}">${esc(when(e))}</span>`;
   const on = `data-id="${e.id}" aria-label`;
-  const act = (a, text) => btn(a, text, 'act', `${on}="${esc(text + ': ' + e.food)}"`);
+  const act = (a, text) => btn(a, text, 'act', `${on}="${esc(text + ': ' + first(e))}"`);
   const set = (a, text) => btn(a, text, 'act' + (e.state === a ? ' sel' : ''), `data-id="${e.id}" aria-pressed="${e.state === a}"`);
   const acts = e.basic ? set('have', 'Have it') + set('low', 'Low') + set('out', 'Out')
     : act('used', 'Used up') + act('half', 'Half left') + act('move', e.place === 'freezer' ? 'To fridge' : 'To freezer');
-  return `<div class="row"><div class="level" style="width:${fill}%"></div>${btn('open', `<b>${esc(e.food)}</b>${label}`, 'food', `data-id="${e.id}"`)}<div class="acts">${acts}</div></div>`;
+  return `<div class="row"><div class="level" style="width:${fill}%"></div>${btn('open', `${title(e)}${label}`, 'food', `data-id="${e.id}"`)}<div class="acts">${acts}</div></div>`;
 }
 
 function column(place) {
   const mine = ui.data.entries.filter((e) => e.place === place);
-  const rows = mine.filter((e) => !e.basic).sort((a, b) => (a.days ?? 99999) - (b.days ?? 99999) || a.food.localeCompare(b.food));
-  const basics = mine.filter((e) => e.basic).sort((a, b) => a.food.localeCompare(b.food));
+  const rows = mine.filter((e) => !e.basic).sort((a, b) => (a.days ?? 99999) - (b.days ?? 99999) || first(a).localeCompare(first(b)));
+  const basics = mine.filter((e) => e.basic).sort((a, b) => first(a).localeCompare(first(b)));
   const past = rows.filter((e) => e.days !== null && e.days < 0);
   const rest = rows.filter((e) => !past.includes(e));
   const soon = rest.filter((e) => e.days !== null && e.days <= 3).length;
-  const ask = past.map((e) => `<div class="ask"><b>Is the ${esc(e.food)} still good?</b><p>${esc(amount(e))}. Best before ${e.estimated ? 'about ' : ''}${nice(e.date)}.</p>
+  const ask = past.map((e) => `<div class="ask"><b>Is the ${esc(first(e))} still good?</b><p>${esc(amount(e))}. Best before ${e.estimated ? 'about ' : ''}${nice(e.date)}.</p>
     <div class="two">${btn('toss', 'Throw away', 'btn', `data-id="${e.id}"`)}${btn('good', 'Still good', 'btn main', `data-id="${e.id}"`)}</div></div>`).join('');
   return `<section class="col ${place}${ui.place === place ? ' on' : ''}" aria-label="${PLACES[place]}">
     <div class="head"><div><h2>${PLACES[place]}</h2><p>${soon ? soon + ' to use soon' : past.length ? past.length + ' to check' : 'Nothing urgent'}</p></div>
-      <div class="tools">${btn('log', svg('log'), 'tool', 'aria-label="Recent changes"')}</div></div>
+      <div class="tools">${langBtn()}${btn('log', svg('log'), 'tool', 'aria-label="Recent changes"')}</div></div>
     <div class="list" data-scroll="${place}">${ask}${rest.map(row).join('')}
       ${rows.length ? '' : '<div class="empty">Nothing here with an amount. Tap Add to put something in.</div>'}
       ${basics.length ? '<h3>Basics, no amounts needed</h3>' + basics.map(row).join('') : ''}
-      ${place === 'pantry' ? `<p class="athome">Always counted as at home: ${esc(ui.data.staples.join(', '))}.</p>${btn('basics', 'Tick more basics', 'btn wide')}` : ''}
+      ${place === 'pantry' ? `<p class="athome">Always counted as at home: ${esc(ui.data.staples.map(first).join(', '))}.</p>${btn('basics', 'Tick more basics', 'btn wide')}` : ''}
     </div></section>`;
 }
 
@@ -63,9 +67,9 @@ const sheet = (label, close, body, tall = '') => `<div class="shade"><div class=
   <header><h2>${label}</h2>${btn('close', close)}</header>${ui.error ? `<div class="ask" role="alert">${esc(ui.error)}</div>` : ''}${body}</div></div>`;
 
 function hitList() {
-  const hits = ui.hits.map((h, i) => btn('add', `<span><b>${esc(h.food)}</b></span><small>${h.basic ? 'Basic' : esc(`${amount(h)}${h.days ? ', ' + h.days + ' days' : ''}`)}</small><div class="dot">${svg(h.place)}</div>`, `hit ${h.place}`, `data-hit="${i}"`)).join('');
+  const hits = ui.hits.map((h, i) => btn('add', `<span>${title(h)}</span><small>${h.basic ? 'Basic' : esc(`${amount(h)}${h.days ? ', ' + h.days + ' days' : ''}`)}</small><div class="dot">${svg(h.place)}</div>`, `hit ${h.place}`, `data-hit="${i}"`)).join('');
   const q = ui.q.trim();
-  const fresh = q && !ui.hits.some((h) => h.food.toLowerCase() === q.toLowerCase());
+  const fresh = q && !ui.hits.some((h) => [h.food, h.de].some((n) => n && n.toLowerCase() === q.toLowerCase()));
   return `<div class="lab">${!q ? 'Bought often' : hits ? 'Tap to add' : 'Not known yet'}</div>${hits}${fresh ? btn('new', `Add “${esc(q)}” as a new food`, 'btn wide') : ''}`;
 }
 
@@ -73,11 +77,13 @@ function editSheet() {
   const d = ui.draft;
   const seg = (field, value, text) => btn('set', text, 'btn' + (d[field] === value ? ' sel' : ''), `data-field="${field}" data-value="${value}" aria-pressed="${d[field] === value}"`);
   const units = [...new Set([...ui.data.units, d.unit].filter(Boolean))];
-  return sheet(esc(d.food), 'Cancel', `<div class="lab">Place</div><div class="seg">${Object.entries(PLACES).map(([k, v]) => seg('place', k, v)).join('')}</div>
+  return sheet(esc(first(d)), 'Cancel', `<div class="lab">Place</div><div class="seg">${Object.entries(PLACES).map(([k, v]) => seg('place', k, v)).join('')}</div>
     <div class="lab">Keep track of</div><div class="seg">${seg('basic', false, 'Amount and date')}${seg('basic', true, 'Have, low or out')}</div>
     ${d.basic ? '' : `<div class="two"><div><label for="amount">Amount</label><input id="amount" data-field="amount" type="number" inputmode="decimal" min="0" step="any" value="${esc(d.amount)}"></div>
       <div><label for="unit">Unit</label><select id="unit" data-field="unit">${units.map((u) => `<option${u === d.unit ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select></div></div>
       <label for="best-before">Best before (optional)</label><input id="best-before" data-field="expires" type="date" value="${esc(d.expires)}">`}
+    <div class="two"><div><label for="de">German name</label><input id="de" data-field="de" value="${esc(d.de)}"></div>
+      <div><label for="en">English name</label><input id="en" data-field="en" value="${esc(d.en)}"></div></div>
     ${btn('save', 'Save', 'btn main wide', 'style="margin-top:20px"')}`);
 }
 
@@ -88,7 +94,7 @@ function sheets() {
     const log = ui.data.log.map((l) => `<div class="hit" style="min-height:60px;border-bottom:1px solid #d3d9e0"><span>${esc(l.text)}<small>${nice(l.time.slice(0, 10))}, ${l.time.slice(11, 16)}</small></span>${btn('undo', 'Undo', 'btn', `data-log="${l.id}"`)}</div>`).join('');
     return sheet('Recent changes', 'Close', log || '<p>No changes yet. Everything you tap shows up here, and you can undo it.</p>');
   }
-  if (ui.sheet === 'basics') return sheet('Which basics do you keep?', 'Done', ui.data.basics.map((n) => btn('tick', `<span><b>${esc(n)}</b></span><small>Add</small>`, 'hit', `data-name="${esc(n)}"`)).join('') || '<p>All listed.</p>');
+  if (ui.sheet === 'basics') return sheet('Which basics do you keep?', 'Done', ui.data.basics.map((n) => btn('tick', `<span>${title(n)}</span><small>Add</small>`, 'hit', `data-name="${esc(n.food)}"`)).join('') || '<p>All listed.</p>');
   return '';
 }
 
@@ -99,7 +105,7 @@ function render() {
     app.innerHTML = `<div class="head"><div><h2>Kitchen</h2><p role="status">${esc(ui.error || 'Loading…')}</p></div></div>${ui.error ? btn('reload', 'Try again', 'btn wide') : ''}`;
     return;
   }
-  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
+  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
     <main class="cols">${Object.keys(PLACES).map(column).join('')}</main>
     <div aria-live="polite">${ui.sheet ? '' : (ui.error ? `<div class="toast page-toast" role="alert"><p>${esc(ui.error)}</p>${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>` : toast('page-toast'))}</div>
     <nav class="nav" aria-label="Places">${Object.entries(PLACES).map(([k, v]) => btn('tab', svg(k) + v, `tab ${k}${ui.place === k ? ' on' : ''}`, `data-place="${k}" aria-pressed="${ui.place === k}"`)).join('')}${btn('openAdd', svg('plus') + 'Add', 'tab add')}</nav>
@@ -146,7 +152,12 @@ async function search() {
 
 function edit(e) {
   ui.sheet = 'edit';
-  ui.draft = { id: e.id, food: e.food, place: e.place, basic: e.basic, state: e.state || 'have', amount: e.basic ? 1 : num(e.amount), unit: e.unit || 'piece', expires: e.expires || '' };
+  ui.draft = { id: e.id, food: e.food, de: e.de || '', en: e.food, place: e.place, basic: e.basic, state: e.state || 'have', amount: e.basic ? 1 : num(e.amount), unit: e.unit || 'piece', expires: e.expires || '' };
+}
+
+function names() {
+  const e = ui.data.entries.find((x) => x.id === ui.draft.id);
+  return ui.draft.de === (e.de || '') && ui.draft.en === e.food ? { de: undefined, en: undefined } : {};
 }
 
 app.addEventListener('click', (ev) => {
@@ -159,10 +170,11 @@ app.addEventListener('click', (ev) => {
   if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added);
   if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added);
   if (act === 'tick') return write('/api/add', { name, place: 'pantry', basic: true });
-  if (act === 'save') return write('/api/book', { ...ui.draft, action: 'edit' }, () => { ui.place = ui.draft.place; ui.sheet = null; });
+  if (act === 'save') return write('/api/book', { ...ui.draft, ...names(), action: 'edit' }, () => { ui.place = ui.draft.place; ui.sheet = null; });
   ui.error = '';
   if (act === 'reload') load();
   else if (act === 'tab') ui.place = place;
+  else if (act === 'lang') { ui.lang = ui.lang === 'de' ? 'en' : 'de'; localStorage.setItem('lang', ui.lang); }
   else if (act === 'dismiss') ui.toast = null;
   else if (act === 'close') { ui.sheet = null; ui.toast = null; }
   else if (act === 'open') edit(ui.data.entries.find((e) => e.id === +id));
