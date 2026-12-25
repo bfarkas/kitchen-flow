@@ -6,7 +6,10 @@ A page for the phone and tablet home screen: stock by fridge, freezer and pantry
 keeps a small undo journal in `data/`. It has no login, so it must only be reachable from your home
 network and VPN.
 
-`planner.py` plans a week of meals from the same stock (`python3 planner.py --help`).
+"Plan" plans a week of meals from the same stock: pick the days, look at the preview with what each meal
+uses and what to buy, swap single meals, then save it to Tandoor's meal plan. Meals entered by hand stay.
+"Would cook" and "Would not" set those keywords on the recipe. The planning itself is `planner.py`, which
+also works on the command line (`python3 planner.py --help`).
 
 ## Run
 
@@ -28,7 +31,7 @@ name, and any other one as pantry.
 
 ## Test
 
-    python3 test_app.py
+    python3 test_app.py && python3 test_week.py
     cp planner.example.json planner.json && python3 planner.py --selftest   # only on a fresh checkout
 
 ## Food names

@@ -2,10 +2,10 @@
 const PLACES = { fridge: 'Fridge', freezer: 'Freezer', pantry: 'Pantry' };
 const ICONS = {
   fridge: 'M6 3h12v18H6zM6 10h12M9 6v1.500M9 13v3', freezer: 'M12 3v18M4.200 7.500l15.600 9M19.800 7.500l-15.600 9M9.500 4.500L12 7l2.500-2.500M9.500 19.500L12 17l2.500 2.500',
-  pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
+  pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', week: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
 };
 const app = document.getElementById('app');
-const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, busy: false, lang: localStorage.getItem('lang') || 'de' };
+const ui = { data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, busy: false, week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
@@ -87,7 +87,55 @@ function editSheet() {
     ${btn('save', 'Save', 'btn main wide', 'style="margin-top:20px"')}`);
 }
 
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const food = (f) => esc(first(f));
+const day = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+
+function stockCheck() {
+  const rank = (e) => (e.days !== null && e.days < 0 ? 0 : e.days !== null && e.days <= 3 ? 1 : e.guessed ? 2 : 3);
+  const look = ui.data.entries.filter((e) => !e.basic && rank(e) < 3).sort((a, b) => rank(a) - rank(b) || (a.days ?? 99999) - (b.days ?? 99999)).slice(0, 5);
+  return look.length ? `<div class="check"><b>Quick stock check first?</b><p>Still there, in this amount: ${look.map(food).join(', ')}?</p>${btn('close', 'Check stock')}</div>` : '';
+}
+
+function mealCard(m, i) {
+  const list = (label, items) => (items.length ? `<p><em>${label}</em> ${items.join(', ')}</p>` : '');
+  const tag = (mark, text) => btn('mark', text, 'btn' + (m.mark === mark ? ' sel' : ''), `data-i="${i}" data-value="${mark}" aria-pressed="${m.mark === mark}"`);
+  return `<div class="meal"><small>${day(m.date)}, ${m.meal}${m.hand ? ', entered by hand' : ''}${m.new && m.recipe ? ', not saved' : ''}</small>
+    <b>${esc(m.name)}</b>${m.minutes ? `<small>${m.minutes} min</small>` : ''}
+    ${list('Uses', m.uses.map(food))}${list('Side', m.side.map((f) => `${food(f)} ${f.grams} g`))}${list('Buy', m.buy.map(food))}
+    <div class="marks">${m.hand ? '' : btn('swap', 'Swap', 'btn', `data-i="${i}" aria-label="Swap ${esc(m.name)}"`)}${m.recipe ? tag('yes', 'Would cook') + tag('no', 'Would not') : ''}</div></div>`;
+}
+
+function weekSheet() {
+  const w = ui.week;
+  if (!w) return sheet('Plan the week', 'Close', '<p role="status">Loading…</p>', 'tall');
+  const pick = (kind) => `<div class="lab">${kind === 'lunch' ? 'Lunches' : 'Dinners'}</div><div class="days">${DAYS.map((d) => btn('day', d, 'btn' + (ui.days[kind].includes(d) ? ' sel' : ''), `data-field="${kind}" data-value="${d}" aria-pressed="${ui.days[kind].includes(d)}"`)).join('')}</div>`;
+  const shop = w.shopping.map((f) => `<li>${food(f)} ${esc(f.amount)}</li>`).join('');
+  return sheet('Plan the week', 'Close', `${w.draft ? '' : stockCheck()}
+    <label for="start">From</label><input id="start" type="date" value="${esc(ui.start)}">${pick('dinner')}${pick('lunch')}
+    ${btn('plan', ui.busy ? 'Working…' : w.draft ? 'Plan again' : 'Plan these meals', 'btn wide' + (w.draft ? '' : ' main'), 'style="margin-top:14px"')}
+    ${w.plan.map(mealCard).join('') || '<p>Nothing planned for this week yet.</p>'}
+    ${shop ? `<div class="lab">To buy</div><ul class="shop">${shop}</ul>` : ''}
+    ${w.draft ? `<div class="two save">${btn('discard', 'Discard')}${btn('saveWeek', 'Save to Tandoor', 'btn main')}</div>` : ''}`, 'tall');
+}
+
+// Planning reads every recipe, so it takes a few seconds; the buttons stay off meanwhile.
+async function week(path, body) {
+  if (ui.busy) return;
+  ui.busy = true; ui.error = ''; render();
+  try {
+    const w = await call(path, body);
+    ui.week = w; ui.start = w.start;
+    if (!ui.days) ui.days = w.meals;
+  } catch (e) {
+    ui.error = e.message;
+    try { ui.week = await call('/api/week?start=' + ui.start); } catch { /* the message above stands */ }
+  }
+  ui.busy = false; render();
+}
+
 function sheets() {
+  if (ui.sheet === 'week') return weekSheet();
   if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}">${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
   if (ui.sheet === 'edit') return editSheet();
   if (ui.sheet === 'log') {
@@ -107,10 +155,10 @@ function render() {
     app.innerHTML = `<div class="head"><div><h2>Kitchen</h2><p role="status">${esc(ui.error || 'Loading…')}</p></div></div>${ui.error ? btn('reload', 'Try again', 'btn wide') : ''}`;
     return;
   }
-  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
+  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('openWeek', 'Plan week', 'tool')}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
     <main class="cols">${Object.keys(PLACES).map(column).join('')}</main>
     <div aria-live="polite">${ui.sheet ? '' : (ui.error ? `<div class="toast page-toast" role="alert"><p>${esc(ui.error)}</p>${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>` : toast('page-toast'))}</div>
-    <nav class="nav" aria-label="Places">${Object.entries(PLACES).map(([k, v]) => btn('tab', svg(k) + v, `tab ${k}${ui.place === k ? ' on' : ''}`, `data-place="${k}" aria-pressed="${ui.place === k}"`)).join('')}${btn('openAdd', svg('plus') + 'Add', 'tab add')}</nav>
+    <nav class="nav" aria-label="Places">${Object.entries(PLACES).map(([k, v]) => btn('tab', svg(k) + v, `tab ${k}${ui.place === k ? ' on' : ''}`, `data-place="${k}" aria-pressed="${ui.place === k}"`)).join('')}${btn('openWeek', svg('week') + 'Plan', 'tab')}${btn('openAdd', svg('plus') + 'Add', 'tab add')}</nav>
     ${sheets()}`;
   app.querySelectorAll('[data-scroll]').forEach((el) => { el.scrollTop = scroll[el.dataset.scroll] || 0; });
 }
@@ -174,8 +222,18 @@ app.addEventListener('click', (ev) => {
   if (act === 'tick') return write('/api/add', { name, place: 'pantry', basic: true });
   if (act === 'own') return ui.own.trim() ? write('/api/add', { name: ui.own.trim(), place: 'pantry', basic: true }, () => { ui.own = ''; }) : undefined;
   if (act === 'save') return write('/api/book', { ...ui.draft, ...names(), action: 'edit' }, () => { ui.place = ui.draft.place; ui.sheet = null; });
+  if (act === 'openWeek') { ui.sheet = 'week'; ui.toast = null; ui.week = null; render(); return week('/api/week?start=' + ui.start); }
+  const start = ui.start;
+  if (act === 'plan') return week('/api/plan', { start, meals: ui.days });
+  if (act === 'saveWeek') return week('/api/save', { start });
+  if (act === 'discard') return week('/api/discard', { start });
+  if (act === 'swap' || act === 'mark') {
+    const m = ui.week.plan[+b.dataset.i];
+    return act === 'swap' ? week('/api/swap', { start, date: m.date, meal: m.meal }) : week('/api/mark', { start, recipe: m.recipe, mark: m.mark === value ? null : value });
+  }
   ui.error = '';
-  if (act === 'reload') load();
+  if (act === 'day') ui.days[field] = ui.days[field].includes(value) ? ui.days[field].filter((d) => d !== value) : [...ui.days[field], value];
+  else if (act === 'reload') load();
   else if (act === 'tab') ui.place = place;
   else if (act === 'lang') { ui.lang = ui.lang === 'de' ? 'en' : 'de'; localStorage.setItem('lang', ui.lang); }
   else if (act === 'dismiss') ui.toast = null;
@@ -187,6 +245,9 @@ app.addEventListener('click', (ev) => {
   else if (act === 'openAdd') { ui.sheet = 'add'; ui.q = ''; ui.hits = []; ui.toast = null; }
   render();
   if (act === 'openAdd') { document.getElementById('search').focus(); search(); }
+});
+app.addEventListener('change', (ev) => {
+  if (ev.target.id === 'start' && ev.target.value) { ui.start = ev.target.value; week('/api/week?start=' + ui.start); }
 });
 app.addEventListener('input', (ev) => {
   if (ev.target.id === 'search') { ui.q = ev.target.value; search(); }

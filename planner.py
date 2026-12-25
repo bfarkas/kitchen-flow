@@ -257,6 +257,77 @@ def fmt(amount, unit):
     return f" {amount:.0f} {unit}" if unit in ("g", "ml") else f" {round(amount * 2 + 0.49) / 2:g} {unit or ''}".rstrip()
 
 
+def day_of(e):
+    return dt.datetime.fromisoformat(e["from_date"]).astimezone(ZoneInfo("Europe/Berlin")).date()
+
+
+def meal_of(e):
+    return e["meal_type"]["name"].lower()
+
+
+def is_mine(e):
+    """A meal plan entry the planner wrote; everything else was entered by hand."""
+    return (e["note"] or "").startswith(MARK)
+
+
+def week(cfg, start, days=7):
+    """What Tandoor holds for a period: the recipes, its meal plan entries, and what was cooked just before."""
+    with ThreadPoolExecutor(6) as ex:
+        recipes = list(ex.map(load_recipe, [r["id"] for r in pages("/api/recipe/")]))
+    byid = {r["id"]: r for r in recipes}
+    dates = [start + dt.timedelta(days=i) for i in range(days)]
+    since = start - dt.timedelta(days=cfg["no_repeat_days"])
+    entries = pages(f"/api/meal-plan/?from_date={since}&to_date={dates[-1]}")
+    cooked = lambda e: e["recipe"] and e["recipe"]["id"] in byid
+    return {"recipes": recipes, "byid": byid, "dates": dates, "inside": [e for e in entries if day_of(e) in dates],
+            "recent": {byid[e["recipe"]["id"]]["name"] for e in entries if cooked(e) and day_of(e) < start}}
+
+
+def propose(cfg, w, inventory, replan=()):
+    """Plan the open meals of a week(). Writes nothing."""
+    byid, inside = w["byid"], w["inside"]
+    mine = [e for e in inside if is_mine(e) and (not replan or day_of(e) in replan)]
+    others = [e for e in inside if e not in mine]
+    fixed = [(day_of(e), meal_of(e), byid[e["recipe"]["id"]], float(e["servings"]), side_of(e["note"])) for e in others if e["recipe"] and e["recipe"]["id"] in byid]
+    taken = {(day_of(e), meal_of(e)) for e in others}  # also a hand entry without a recipe keeps its slot
+    slots = [(d, m) for d in w["dates"] for m in ("lunch", "dinner")
+             if DAYS[d.weekday()] in cfg["meals"][m] and (not replan or d in replan) and (d, m) not in taken]
+    recent = set(w["recent"])
+    if replan:  # replanned days get other recipes
+        recent |= {byid[e["recipe"]["id"]]["name"] for e in mine if e["recipe"] and e["recipe"]["id"] in byid}
+    p = Planner(cfg)
+    result, left, target = p.plan(w["recipes"], stock_from(p, inventory, dt.date.today()), slots, fixed, recent)
+    return {"result": result, "left": left, "target": target, "slots": slots, "fixed": fixed, "mine": mine}
+
+
+def note_of(score, uses, side, buy):
+    extra = ", ".join(f + fmt(g, "g") for f, g in side.items())
+    return f"{MARK} score {score:.0f}\n\nFrom stock: {', '.join(uses) or 'nothing'}\n\nSide: {extra or 'none'}\n\nTo buy: {', '.join(buy) or 'nothing'}"
+
+
+def shopping_list(buys, inventory):
+    """[(food, amount, unit)] for the meals' purchases, then the basics that are low or out."""
+    total = {}
+    for buy in buys:
+        for f, (amt, unit) in buy.items():
+            total[(f, unit)] = total.get((f, unit), 0) + amt
+    rows = [(f, x, u) for (f, u), x in sorted(total.items(), key=lambda x: (x[0][0], x[0][1] or ""))]
+    return rows + [(f, 0, None) for f in sorted(restock(inventory) - {f for f, _ in total})]
+
+
+def save(cfg, old, meals):
+    """Remove the entries in old and add meals: [(date, meal, recipe, note)]."""
+    types = {t["name"].lower(): t for t in pages("/api/meal-type/")}
+    for e in old:
+        api("DELETE", f"/api/meal-plan/{e['id']}/")
+    for day, meal, r, note in meals:
+        if meal not in types:
+            types[meal] = api("POST", "/api/meal-type/", {"name": meal.capitalize(), "time": cfg["meal_times"][meal]})
+        when = dt.datetime.combine(day, dt.time.fromisoformat(cfg["meal_times"][meal]), ZoneInfo("Europe/Berlin")).isoformat()
+        api("POST", "/api/meal-plan/", {"recipe": {"id": r["id"], "name": r["name"]}, "servings": cfg["portions"], "title": "", "note": note,
+                                        "from_date": when, "to_date": when, "meal_type": types[meal]})
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--start", type=dt.date.fromisoformat, default=dt.date.today() + dt.timedelta(days=1))
@@ -273,56 +344,29 @@ def main():
             cfg["meals"][meal] = [d for d in days.split(",") if d]
         if bad := set(cfg["meals"][meal]) - set(DAYS):
             raise SystemExit(f"unknown day(s) for {meal}: {', '.join(sorted(bad))}; use {', '.join(DAYS)}")
-    p = Planner(cfg)
-    dates = [a.start + dt.timedelta(days=i) for i in range(a.days)]
-    slots = [(d, m) for d in dates for m in ("lunch", "dinner") if DAYS[d.weekday()] in cfg["meals"][m]]
-    with ThreadPoolExecutor(6) as ex:
-        recipes = list(ex.map(load_recipe, [r["id"] for r in pages("/api/recipe/")]))
-    byid = {r["id"]: r for r in recipes}
-    since = a.start - dt.timedelta(days=cfg["no_repeat_days"])
-    entries = [e for e in pages(f"/api/meal-plan/?from_date={since}&to_date={dates[-1]}") if e["recipe"] and e["recipe"]["id"] in byid]
-    day_of = lambda e: dt.datetime.fromisoformat(e["from_date"]).astimezone(ZoneInfo("Europe/Berlin")).date()
-    inside = [e for e in entries if day_of(e) in dates]
-    mine = [e for e in inside if (e["note"] or "").startswith(MARK) and (not a.replan or day_of(e) in a.replan)]
-    fixed = [(day_of(e), e["meal_type"]["name"].lower(), byid[e["recipe"]["id"]], float(e["servings"]), side_of(e["note"])) for e in inside if e not in mine]
-    if a.replan - set(dates):
+    w = week(cfg, a.start, a.days)
+    if a.replan - set(w["dates"]):
         raise SystemExit("--replan has days outside the planned period")
-    slots = [s for s in slots if (not a.replan or s[0] in a.replan) and s not in {(d, m) for d, m, *_ in fixed}]
-    recent = {byid[e["recipe"]["id"]]["name"] for e in entries if day_of(e) < a.start}
-    recent |= {byid[e["recipe"]["id"]]["name"] for e in mine if a.replan}  # replanned days get other recipes
     inventory = pages("/api/inventory-entry/?empty=true")  # empty ones too: a basic that is out
-    result, left, target = p.plan(recipes, stock_from(p, inventory, dt.date.today()), slots, fixed, recent)
+    plan = propose(cfg, w, inventory, a.replan)
+    result, left, target, p = plan["result"], plan["left"], plan["target"], Planner(cfg)
 
-    print(f"{len(recipes)} recipes, {len(slots)} meals to plan, {len(fixed)} kept, {cfg['portions']} portions; target fish {target['fish']}, meat {target['meat']}\n")
-    shopping, notes = {}, []
+    print(f"{len(w['recipes'])} recipes, {len(plan['slots'])} meals to plan, {len(plan['fixed'])} kept, {cfg['portions']} portions; target fish {target['fish']}, meat {target['meat']}\n")
+    meals = []
     for day, meal, r, s, side in result:
         if not r:
-            print(f"{day:%a %d %b} {meal}: nothing fits"); notes.append(None); continue
-        uses = ", ".join(sorted(s["used"])) or "nothing"
+            print(f"{day:%a %d %b} {meal}: nothing fits"); continue
+        uses, buy = sorted(s["used"]), sorted(s["buy"])
         extra = ", ".join(f + fmt(g, "g") for f, g in side.items())
-        buy = ", ".join(sorted(s["buy"])) or "nothing"
-        print(f"{day:%a %d %b} {meal:6} {s['total']:3.0f}  {r['name']} ({r['minutes']} min, {p.group(r)})\n      uses: {uses}\n      side: {extra or '-'}\n      buy:  {buy}")
-        notes.append(f"{MARK} score {s['total']:.0f}\n\nFrom stock: {uses}\n\nSide: {extra or 'none'}\n\nTo buy: {buy}")
-        for f, (amt, unit) in s["buy"].items():
-            shopping[(f, unit)] = shopping.get((f, unit), 0) + amt
-    rows = [f + fmt(x, u) for (f, u), x in sorted(shopping.items(), key=lambda x: (x[0][0], x[0][1] or ""))]
-    rows += sorted(restock(inventory) - {f for f, _ in shopping})
+        print(f"{day:%a %d %b} {meal:6} {s['total']:3.0f}  {r['name']} ({r['minutes']} min, {p.group(r)})\n      uses: {', '.join(uses) or 'nothing'}\n      side: {extra or '-'}\n      buy:  {', '.join(buy) or 'nothing'}")
+        meals.append((day, meal, r, note_of(s["total"], uses, side, buy)))
+    rows = [f + fmt(x, u) for f, x, u in shopping_list([x[3]["buy"] for x in result if x[2]], inventory)]
     print(f"\nShopping, {len(rows)} items:", "; ".join(rows) or "nothing")
     print("SoLaWi left:", ", ".join(f"{f} {s['grams']:.0f} g" for f, s in sorted(left.items()) if s["solawi"] and s["grams"] and s["grams"] > 1) or "nothing")
 
     if a.write:
-        types = {t["name"].lower(): t for t in pages("/api/meal-type/")}
-        for e in mine:
-            api("DELETE", f"/api/meal-plan/{e['id']}/")
-        for (day, meal, r, s, side), note in zip(result, notes):
-            if not r:
-                continue
-            if meal not in types:
-                types[meal] = api("POST", "/api/meal-type/", {"name": meal.capitalize(), "time": cfg["meal_times"][meal]})
-            when = dt.datetime.combine(day, dt.time.fromisoformat(cfg["meal_times"][meal]), ZoneInfo("Europe/Berlin")).isoformat()
-            api("POST", "/api/meal-plan/", {"recipe": {"id": r["id"], "name": r["name"]}, "servings": cfg["portions"], "title": "", "note": note,
-                                            "from_date": when, "to_date": when, "meal_type": types[meal]})
-        print(f"\nwritten: {sum(1 for x in result if x[2])} meals, replaced {len(mine)} earlier planner entries")
+        save(cfg, plan["mine"], meals)
+        print(f"\nwritten: {len(meals)} meals, replaced {len(plan['mine'])} earlier planner entries")
 
 
 def selftest(cfg):

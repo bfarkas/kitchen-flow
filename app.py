@@ -2,7 +2,8 @@
 import datetime as dt, json, os, sqlite3, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import names, planner
+import names, planner, week
+from week import Refused
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATES = {"have": 1.0, "low": 0.25, "out": 0.0}
@@ -10,10 +11,6 @@ ENTRIES = "/api/inventory-entry/"
 LOCK = threading.Lock()  # one booking at a time, so two phones cannot overwrite each other
 api, pages = planner.api, planner.pages
 today = dt.date.today
-
-
-class Refused(Exception):
-    """The request cannot be carried out; the message is shown to the user."""
 
 
 def config():
@@ -278,7 +275,8 @@ def undo(req):
     return {"text": "Undone: " + text}
 
 
-WRITES = {"/api/book": book, "/api/add": add, "/api/undo": undo}
+WRITES = {"/api/book": book, "/api/add": add, "/api/undo": undo,
+          **{f"/api/{f.__name__}": (lambda req, f=f: f(config(), req)) for f in (week.plan, week.swap, week.save, week.discard, week.mark)}}
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
          "/manifest.json": ("manifest.json", "application/manifest+json"), "/icon.png": ("icon.png", "image/png")}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'"
@@ -323,6 +321,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.run(state)
         if url.path == "/api/foods":
             return self.run(lambda: foods(urllib.parse.parse_qs(url.query).get("q", [""])[0][:64]))
+        if url.path == "/api/week":
+            def shown():
+                start = urllib.parse.parse_qs(url.query).get("start", [""])[0]
+                with LOCK:
+                    return week.shown(config(), dt.date.fromisoformat(start) if start else today() + dt.timedelta(days=1))
+            return self.run(shown)
         self.send(404, {"error": "Not found"})
 
     def do_POST(self):
