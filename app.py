@@ -491,10 +491,12 @@ def add(req):
         name = str(req.get("name") or "").strip()[:128]
         if not name:
             raise Refused("The food needs a name")
-        FOODS["list"] = []  # it may be new since the list was read
-        same_name = [f for f in all_foods() if names.key(f) == names.canon(name) or f["name"].lower() == name.lower()]
-        food = min(same_name, key=preference({e["food"]["id"] for e in entries}), default={"name": name})
-        FOODS["list"] = []
+        same = lambda: [f for f in all_foods() if names.key(f) == names.canon(name) or f["name"].lower() == name.lower()]
+        found = same()
+        if not found:  # it may be new since the list was read; reading it takes seconds, so only then
+            FOODS["list"] = []
+            found = same()
+        food = min(found, key=preference({e["food"]["id"] for e in entries}), default={"name": name})
     food = {k: food[k] for k in ("id", "name", "plural_name") if k in food}
     last = last_time(entries, cfg).get(food.get("id"), {})
     values = {"place": "fridge", "basic": False, "amount": 1, "unit": "piece", "days": cfg["shelf_days"].get(names.key(food)), **last}

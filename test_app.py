@@ -135,6 +135,13 @@ class Stock(unittest.TestCase):
         app.undo({"log": done["log"]})
         self.assertNotIn(done["entry"], self.t.entries)
 
+    def test_ticking_known_foods_reads_the_food_list_once(self):
+        reads, pages = [], app.pages
+        app.pages = lambda path: reads.append(path) or pages(path)
+        for name in ("flour", "ham"):
+            app.add({"name": name, "place": "pantry", "basic": True})
+        self.assertEqual(sum("/food/" in p for p in reads), 1)
+
     def test_basics(self):
         done = app.add({"name": "flour", "place": "pantry", "basic": True})
         eid = done["entry"]
