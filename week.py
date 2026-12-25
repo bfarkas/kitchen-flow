@@ -53,7 +53,7 @@ def view(cfg, start, draft, meals, stock=()):
         words = r["keywords"] if r else []
         return "no" if cfg["no_keyword"] in words else "yes" if cfg["yes_keyword"] in words else None
 
-    out = [{"date": m["day"].isoformat(), "meal": m["meal"], "name": m["name"], "recipe": m["recipe"] and m["recipe"]["id"],
+    out = [{"date": m["day"].isoformat(), "meal": m["meal"], "name": m["name"], "recipe": m["recipe"] and m["recipe"]["id"], "picture": m["recipe"] and m["recipe"]["picture"],
             "minutes": m["recipe"] and m["recipe"]["minutes"], "mark": mark(m["recipe"]), "hand": m["hand"], "cooked": m["cooked"], "new": m["entry"] is None,
             "uses": [named(f) for f in m["uses"]], "side": [{**named(f), "grams": round(g)} for f, g in m["side"].items()],
             "buy": [named(f) for f in sorted(m["buy"])]} for m in ordered(meals)]

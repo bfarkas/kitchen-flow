@@ -1,5 +1,5 @@
 """Kitchen stock page on top of Tandoor. Stock lives in Tandoor; the app only keeps an undo journal."""
-import datetime as dt, json, os, sqlite3, threading, time, urllib.parse
+import datetime as dt, json, os, sqlite3, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import delivery, names, planner, shop, week
@@ -176,7 +176,7 @@ def meals_today():
         if not plan["recipe"] or planner.day_of(plan) != day:
             continue
         log, rec = meal_record(db, plan["id"])
-        meal = {"meal": plan["id"], "type": plan["meal_type"]["name"], "name": plan["recipe"]["name"], "log": log,
+        meal = {"meal": plan["id"], "type": plan["meal_type"]["name"], "name": plan["recipe"]["name"], "log": log, "picture": planner.picture(plan["recipe"].get("image")),
                 "cooked": rec["saved"] if rec else planner.is_cooked(plan), "pending": bool(rec) and not rec["saved"], "lines": [], "missing": []}
         if meal["pending"]:
             meal["lines"] = rec["shown"]
@@ -642,13 +642,19 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", 
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'"
 
 
+def tandoor_file(path):
+    """The phone cannot reach Tandoor's own address, so the app hands the picture on."""
+    with urllib.request.urlopen(os.environ.get("TANDOOR_URL", "http://127.0.0.1:8100") + path, timeout=30) as r:
+        return r.read(), r.headers.get_content_type()
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
-    def send(self, code, body, ctype="application/json"):
+    def send(self, code, body, ctype="application/json", cache="no-cache"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
-        for k, v in (("Content-Type", ctype), ("Content-Length", str(len(data))), ("Cache-Control", "no-cache"),
+        for k, v in (("Content-Type", ctype), ("Content-Length", str(len(data))), ("Cache-Control", cache),
                      ("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff")):
             self.send_header(k, v)
         self.end_headers()
@@ -677,6 +683,12 @@ class Handler(BaseHTTPRequestHandler):
             name, ctype = FILES[url.path]
             with open(os.path.join(HERE, "static", name), "rb") as f:
                 return self.send(200, f.read(), ctype)
+        if planner.PICTURE.fullmatch(url.path):
+            try:
+                body, ctype = tandoor_file(url.path)
+            except OSError:
+                return self.send(404, {"error": "No picture"})
+            return self.send(200, body, ctype, "max-age=604800")  # a new picture gets a new name
         if url.path == "/api/state":
             return self.run(state)
         if url.path == "/api/today":

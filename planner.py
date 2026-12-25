@@ -17,7 +17,7 @@ stay too, without using stock a second time. To keep a planned meal, delete "[pl
 Tag a recipe in Tandoor with the keyword "would cook" to prefer it, or "would not cook" to never see it.
 Tag it "Kids favorite" to prefer it even more (kids_favorite_bonus in planner.json).
 """
-import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.request
+import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
@@ -26,6 +26,7 @@ import names
 HERE = os.path.dirname(os.path.abspath(__file__))
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 MARK = "[planner]"
+PICTURE = re.compile(r"/media/recipes/[\w-]+\.(jpe?g|png|webp|gif)")
 COOKED = "[cooked]"  # set by the app: the food has left the stock already
 
 
@@ -197,10 +198,16 @@ def pages(path):
         page += 1
 
 
+def picture(url):
+    """The path of a recipe picture, which the app passes on from Tandoor; None for anything else."""
+    path = urllib.parse.urlsplit(url or "").path
+    return path if PICTURE.fullmatch(path) else None
+
+
 def load_recipe(rid):
     r = api("GET", f"/api/recipe/{rid}/")
     return {"id": r["id"], "name": r["name"], "servings": r["servings"] or 1, "minutes": (r["working_time"] or 0) + (r["waiting_time"] or 0),
-            "keywords": [k["name"] for k in r["keywords"]],
+            "keywords": [k["name"] for k in r["keywords"]], "picture": picture(r.get("image")),
             "ings": [{"food": names.key(i["food"]), "amount": float(i["amount"]), "unit": (i["unit"] or {}).get("name"), "optional": "optional" in (i["note"] or "")}
                      for s in r["steps"] for i in s["ingredients"] if i["food"]]}
 

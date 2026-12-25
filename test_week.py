@@ -95,6 +95,13 @@ class Week(unittest.TestCase):
             week.save(CFG, self.ask())
         self.assertEqual(len(self.t.plan), 1)
 
+    def test_a_meal_shows_the_recipes_picture(self):
+        for r in self.t.recipes.values():
+            r["image"] = f"http://127.0.0.1:8100/media/recipes/ab-12_{r['id']}.jpeg"
+        self.assertTrue(all(m["picture"].startswith("/media/recipes/ab-12_") for m in self.plan()["plan"]))
+        for bad in (None, "", "http://x/media/recipes/../../api/food/", "http://x/api/recipe/1/"):
+            self.assertIsNone(planner.picture(bad))
+
     def test_marks_are_keywords_and_keep_the_others(self):
         self.t.recipes[1]["keywords"] = [{"name": "Kids favorite"}]
         for which, words in (("yes", ["would cook"]), ("no", ["would not cook"]), (None, [])):

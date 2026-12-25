@@ -121,3 +121,5 @@ a{color:#10243a}a:hover{color:#1d4b78}
 .app .item .seg .btn.sel{background:var(--ink);color:#fff}
 .trio{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
 .app .btn[data-off]{opacity:.5}
+.meal img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px;margin-bottom:8px}
+.today img{flex:none;width:56px;height:56px;object-fit:cover;border-radius:8px}

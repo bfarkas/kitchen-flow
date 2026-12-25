@@ -97,10 +97,12 @@ function stockCheck() {
   return look.length ? `<div class="check"><b>Quick stock check first?</b><p>Still there, in this amount: ${look.map(food).join(', ')}?</p>${btn('close', 'Check stock')}</div>` : '';
 }
 
+const picture = (m) => (m.picture ? `<img src="${esc(m.picture)}" alt="" loading="lazy">` : '');
+
 function mealCard(m, i) {
   const list = (label, items) => (items.length ? `<p><em>${label}</em> ${items.join(', ')}</p>` : '');
   const tag = (mark, text) => btn('mark', text, 'btn' + (m.mark === mark ? ' sel' : ''), `data-i="${i}" data-value="${mark}" aria-pressed="${m.mark === mark}"`);
-  return `<div class="meal"><small>${day(m.date)}, ${m.meal}${m.cooked ? ', cooked' : m.hand ? ', entered by hand' : ''}${m.new && m.recipe ? ', not saved' : ''}</small>
+  return `<div class="meal">${picture(m)}<small>${day(m.date)}, ${m.meal}${m.cooked ? ', cooked' : m.hand ? ', entered by hand' : ''}${m.new && m.recipe ? ', not saved' : ''}</small>
     <b>${esc(m.name)}</b>${m.minutes ? `<small>${m.minutes} min</small>` : ''}
     ${list('Uses', m.uses.map(food))}${list('Side', m.side.map((f) => `${food(f)} ${f.grams} g`))}${list('Buy', m.buy.map(food))}
     <div class="marks">${m.hand ? '' : btn('swap', 'Swap', 'btn', `data-i="${i}" aria-label="Swap ${esc(m.name)}"`)}${m.recipe ? tag('yes', 'Would cook') + tag('no', 'Would not') : ''}</div></div>`;
@@ -136,7 +138,7 @@ async function week(path, body) {
 }
 
 function todayCards() {
-  return ui.meals.map((m) => `<div class="today"><span><b>${esc(m.name)}</b><small>${m.cooked ? 'Cooked today' : m.pending ? 'Saving was interrupted' : 'Planned today, ' + esc(m.type.toLowerCase())}</small></span>
+  return ui.meals.map((m) => `<div class="today">${picture(m)}<span><b>${esc(m.name)}</b><small>${m.cooked ? 'Cooked today' : m.pending ? 'Saving was interrupted' : 'Planned today, ' + esc(m.type.toLowerCase())}</small></span>
     ${!m.cooked ? btn('cook', m.pending ? 'Finish' : 'Cooked', 'btn main', `data-meal="${m.meal}"`) : m.log ? btn('undo', 'Undo', 'btn', `data-log="${m.log}"`) : ''}</div>`).join('');
 }
 
