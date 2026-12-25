@@ -142,6 +142,13 @@ class Stock(unittest.TestCase):
             app.add({"name": name, "place": "pantry", "basic": True})
         self.assertEqual(sum("/food/" in p for p in reads), 1)
 
+    def test_a_tick_after_the_background_read_reads_nothing(self):
+        app.read_foods()
+        reads, pages = [], app.pages
+        app.pages = lambda path: reads.append(path) or pages(path)
+        app.add({"name": "flour", "place": "pantry", "basic": True})
+        self.assertEqual(sum("/food/" in p for p in reads), 0)
+
     def test_basics(self):
         done = app.add({"name": "flour", "place": "pantry", "basic": True})
         eid = done["entry"]

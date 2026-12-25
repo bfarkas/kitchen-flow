@@ -78,11 +78,25 @@ def named(food):
 FOODS = {"at": 0, "list": []}
 
 
+def read_foods():
+    FOODS.update(at=time.monotonic(), list=pages("/api/food/"))
+
+
 def all_foods():
     """Tandoor takes seconds to list its foods, so keep the list for a while."""
     if not FOODS["list"] or time.monotonic() - FOODS["at"] > 600:
-        FOODS.update(at=time.monotonic(), list=pages("/api/food/"))
+        read_foods()
     return FOODS["list"]
+
+
+def keep_foods_fresh():
+    """Read the list before it gets old, so that no tap has to wait for it."""
+    while True:
+        try:
+            read_foods()
+        except Exception as e:  # Tandoor not up yet: all_foods() still reads on demand
+            print("food list:", e, flush=True)
+        time.sleep(540)
 
 
 def preference(known):
@@ -728,4 +742,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=keep_foods_fresh, daemon=True).start()
     ThreadingHTTPServer((os.environ.get("BIND", "127.0.0.1"), int(os.environ.get("PORT", "8110"))), Handler).serve_forever()
