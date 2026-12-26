@@ -5,7 +5,7 @@ const ICONS = {
   pantry: 'M8 3h8v4H8zM7 7h10l1 3v11H6V10zM6 13h12', bag: 'M5 8h14l-1 13H6zM9 10V6a3 3 0 0 1 6 0v4', plus: 'M12 5v14M5 12h14', x: 'M5 5l14 14M19 5L5 19', week: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', log: 'M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4.5l3 2',
 };
 const app = document.getElementById('app');
-const ui = { paste: '', delivery: null, data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, bought: null, busy: false, saved: '', ticks: [], ticked: {}, failed: {}, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de' };
+const ui = { paste: '', delivery: null, data: null, place: 'fridge', sheet: null, toast: null, error: '', q: '', own: '', hits: [], draft: null, bought: null, busy: false, saved: '', ticks: [], ticked: {}, failed: {}, meals: [], week: null, days: null, start: '', lang: localStorage.getItem('lang') || 'de', addPlace: localStorage.getItem('addPlace') };
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = (icon, size = 24) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[icon]}"></path></svg>`;
@@ -68,7 +68,8 @@ const sheet = (label, close, body, tall = '') => `<div class="shade"><div class=
   <header><h2>${label}</h2>${btn('close', close)}</header>${ui.error ? `<div class="ask" role="alert">${esc(ui.error)}</div>` : ''}${body}</div></div>`;
 
 function hitList() {
-  const hits = ui.hits.map((h, i) => btn('add', `<span>${title(h)}</span><small>${h.basic ? 'Basic' : esc(`${amount(h)}${h.days ? ', ' + h.days + ' days' : ''}`)}</small><div class="dot">${svg(h.place)}</div>`, `hit ${h.place}`, `data-hit="${i}"`)).join('');
+  const to = ui.addPlace; // the usual shelf life says nothing about the freezer
+  const hits = ui.hits.map((h, i) => btn('add', `<span>${title(h)}</span><small>${h.basic ? 'Basic' : esc(`${amount(h)}${h.days && to !== 'freezer' ? ', ' + h.days + ' days' : ''}`)}</small><div class="dot">${svg(to)}</div>`, `hit ${to}`, `data-hit="${i}"`)).join('');
   const q = ui.q.trim();
   const fresh = q && !ui.hits.some((h) => [h.food, h.de].some((n) => n && n.toLowerCase() === q.toLowerCase()));
   return `<div class="lab">${!q ? 'Bought often' : hits ? 'Tap to add' : 'Not known yet'}</div>${hits}${fresh ? btn('new', `Add “${esc(q)}” as a new food`, 'btn wide') : ''}`;
@@ -213,7 +214,7 @@ function sheets() {
   if (ui.sheet === 'away') return awaySheet();
   if (ui.sheet === 'week') return weekSheet();
   if (ui.sheet === 'cook') return cookSheet();
-  if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}">${btn('openDelivery', 'Paste a SoLaWi delivery', 'btn wide', 'style="margin-top:8px"')}${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
+  if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}"><div class="lab" id="to">Add to</div><div class="seg" role="group" aria-labelledby="to">${Object.entries(PLACES).map(([k, v]) => btn('addPlace', v, 'btn' + (ui.addPlace === k ? ' sel' : ''), `data-place="${k}" aria-pressed="${ui.addPlace === k}"`)).join('')}</div>${btn('openDelivery', 'Paste a SoLaWi delivery', 'btn wide', 'style="margin-top:8px"')}${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
   if (ui.sheet === 'edit') return editSheet();
   if (ui.sheet === 'log') {
     const log = ui.data.log.map((l) => `<div class="hit" style="min-height:60px;border-bottom:1px solid #d3d9e0"><span>${esc(l.text)}<small>${nice(l.time.slice(0, 10))}, ${l.time.slice(11, 16)}</small></span>${btn('undo', 'Undo', 'btn', `data-log="${l.id}"`)}</div>`).join('');
@@ -391,8 +392,8 @@ app.addEventListener('click', (ev) => {
     const items = ui.delivery.items.filter((x) => x.keep).map((x) => ({ text: x.text, name: x.name, food_id: x.name === x.was ? x.food_id : null, amount: x.amount, unit: x.unit, place: x.place, guessed: x.guessed }));
     return write('/api/delivery/save', { items }, () => { ui.sheet = null; ui.delivery = null; ui.paste = ''; });
   }
-  if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id }, added, `Adding ${first(ui.hits[+hit])}…`);
-  if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.place }, added, `Adding ${ui.q.trim()}…`);
+  if (act === 'add') return write('/api/add', { food_id: ui.hits[+hit].food_id, place: ui.addPlace }, added, `Adding ${first(ui.hits[+hit])}…`);
+  if (act === 'new') return write('/api/add', { name: ui.q.trim(), place: ui.addPlace }, added, `Adding ${ui.q.trim()}…`);
   if (act === 'tick') return tick(name, ui.ticks.find((n) => n.food === name));
   if (act === 'own') return ui.own.trim() ? write('/api/add', { name: ui.own.trim(), place: 'pantry', basic: true }, () => { ui.own = ''; }, `Adding ${ui.own.trim()}…`) : undefined;
   if (act === 'save') return write('/api/book', { ...ui.draft, ...names(), action: 'edit' }, () => { ui.place = ui.draft.place; ui.sheet = null; });
@@ -424,9 +425,11 @@ app.addEventListener('click', (ev) => {
   else if (act === 'log' || act === 'basics') { ui.sheet = act; ui.toast = null; }
   else if (act === 'openDelivery') { ui.sheet = 'delivery'; ui.delivery = null; ui.toast = null; }
   else if (act === 'keep') ui.delivery.items[+b.dataset.i].keep = value === 'true';
-  else if (act === 'openAdd') { ui.sheet = 'add'; ui.q = ''; ui.hits = []; ui.toast = null; }
+  else if (act === 'openAdd') { ui.sheet = 'add'; ui.q = ''; ui.hits = []; ui.toast = null; ui.addPlace = ui.addPlace || ui.place; }
+  else if (act === 'addPlace') { ui.addPlace = place; localStorage.setItem('addPlace', place); }
   render();
-  if (act === 'openAdd') { document.getElementById('search').focus(); search(); }
+  if (act === 'openAdd' || act === 'addPlace') document.getElementById('search').focus(); // keeps the keyboard up
+  if (act === 'openAdd') search();
 });
 app.addEventListener('change', (ev) => {
   if (ev.target.id === 'start' && ev.target.value) { ui.start = ev.target.value; week('/api/week?start=' + ui.start); }

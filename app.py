@@ -514,9 +514,9 @@ def add(req):
     food = {k: food[k] for k in ("id", "name", "plural_name") if k in food}
     last = last_time(entries, cfg).get(food.get("id"), {})
     values = {"place": "fridge", "basic": False, "amount": 1, "unit": "piece", "days": cfg["shelf_days"].get(names.key(food)), **last}
-    if "days" in values and values["days"] and values["place"] != "freezer":
-        values["expires"] = (today() + dt.timedelta(days=values["days"])).isoformat()
     values.update({k: req[k] for k in ("place", "basic", "amount", "unit", "expires") if k in req})
+    if values["days"] and values["place"] != "freezer" and "expires" not in req:
+        values["expires"] = (today() + dt.timedelta(days=values["days"])).isoformat()
     if values["place"] == "freezer" and "expires" not in req:
         values["expires"] = (today() + dt.timedelta(days=cfg.get("freezer_days", 90))).isoformat()
     # a basic exists once: adding it again means "have it"

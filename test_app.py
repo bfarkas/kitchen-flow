@@ -149,6 +149,12 @@ class Stock(unittest.TestCase):
         app.add({"name": "flour", "place": "pantry", "basic": True})
         self.assertEqual(sum("/food/" in p for p in reads), 0)
 
+    def test_add_to_another_place_dates_it_for_that_place(self):
+        self.t.entry(1, 200, place=1)  # last time in the freezer
+        e = self.t.entries[app.add({"food_id": 1, "place": "fridge"})["entry"]]
+        days = app.config()["shelf_days"]["ham"]
+        self.assertEqual((e["inventory_location"]["id"], e["expires"]), (1, (TODAY + dt.timedelta(days=days)).isoformat()))
+
     def test_basics(self):
         done = app.add({"name": "flour", "place": "pantry", "basic": True})
         eid = done["entry"]
