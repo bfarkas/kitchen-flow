@@ -28,8 +28,8 @@
   "grams_per_piece": {"eggs": 60, "potato": 150, "carrot": 100, "red onion": 100, "onion": 100},
   "grams_per_unit": {"g": 1, "ml": 1, "tbsp": 15, "tsp": 5},
   "groups": {
-    "fish": ["salmon", "tinned tuna", "smoked mackerel fillets", "sardines"],
-    "poultry": ["chicken", "duck", "chicken livers"],
+    "fish": ["salmon", "tinned tuna", "smoked mackerel fillets", "sardines", "mackerel fillets"],
+    "poultry": ["chicken", "duck", "chicken livers", "turkey"],
     "beef": ["beef", "veal"],
     "pork": ["pork", "ham", "sausages", "salami"],
     "lamb": ["lamb"]
