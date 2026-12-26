@@ -1,7 +1,7 @@
 """Shopping list and Put away against an in-memory Tandoor: adding up, replanning, putting away twice, undo."""
 import copy, datetime as dt, unittest
 
-import app, planner
+import app, planner, shop
 import test_app  # also points config and journal at test files
 from test_app import TODAY
 
@@ -93,6 +93,9 @@ class Shop(unittest.TestCase):
         self.assertEqual(app.bought(app.config()), [])
         app.undo({"log": done["log"]})
         self.assertEqual((self.t.entries, len(app.bought(app.config()))), ({}, 2))
+
+    def test_packs_and_cans_are_bought_whole(self):
+        self.assertEqual([shop.round_up(1.25, u) for u in ("package", "can", "piece", "g")], [2, 2, 1.5, 2])
 
     def test_a_basic_that_is_low_goes_on_the_list_and_comes_back_as_have(self):
         self.t.meals.clear()

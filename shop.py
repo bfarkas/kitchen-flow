@@ -17,7 +17,8 @@ def tables(db):
 
 
 def round_up(amount, unit):
-    return math.ceil(amount - 0.01) if unit in ("g", "ml") else math.ceil(amount * 2 - 0.01) / 2
+    whole = ("g", "ml", "package", "can")  # nobody sells half a pack
+    return math.ceil(amount - 0.01) if unit in whole else math.ceil(amount * 2 - 0.01) / 2
 
 
 def needed(cfg, meals, inventory, start, today):

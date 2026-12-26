@@ -20,7 +20,7 @@
   "no_repeat_days": 21,
   "veg_grams_per_portion": 160,
   "side_grams_per_portion": {"veg": 120, "potato": 200, "bread": 60, "pasta": 75, "eggs": 60, "tofu": 100, "tempeh": 80},
-  "exclude_keywords": {"dinner": ["dessert", "breakfast", "starter"], "lunch": ["dessert", "breakfast"]},
+  "exclude_keywords": {"dinner": ["dessert", "breakfast", "starter", "special occasion"], "lunch": ["dessert", "breakfast", "special occasion"]},
   "staples": ["olive oil", "extra virgin olive oil", "oil", "red wine vinegar", "vinegar red wine", "vinegar", "sea salt", "salt", "black pepper", "water"],
   "pantry_starter_list": ["tomato puree", "vegetable stock", "pasta", "rice", "tinned tomatoes", "chickpeas", "soy sauce", "mustard"],
   "stand_ins": {"kale": ["cavolo nero"], "onion": ["red onion"]},
