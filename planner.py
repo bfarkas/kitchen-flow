@@ -101,32 +101,29 @@ class Planner:
         total -= c["hard_to_buy_penalty"] * len(set(buy) & set(c["hard_to_buy"]))
         return {"total": total, "used": used, "buy": buy, "starch": starch, "veg_g": veg_g, "parts": parts}
 
-    def sides(self, r, s, stock, day, portions):
-        out, own = {}, set(s["used"])
-        size = self.c["side_grams_per_portion"]
-        enough = lambda f, g: f in stock and f not in own and (stock[f].get("basic") or (stock[f]["grams"] is not None and stock[f]["grams"] >= g * portions))
-        if s["veg_g"] < self.c["veg_grams_per_portion"]:
-            opts = [f for f in stock if f in self.veg and enough(f, size["veg"])]
-            if opts:
-                f = min(opts, key=lambda f: (not stock[f]["solawi"], -self.urgency(stock[f], day), f))
-                out[f] = size["veg"] * portions
-        if not s["starch"]:
-            opts = [f for f in ("potato", "bread", "pasta") if enough(f, size[f])]
-            if opts:
-                f = min(opts, key=lambda f: (not stock[f]["solawi"], -self.urgency(stock[f], day), f))
-                out[f] = size[f] * portions
-        if self.group(r) == "veggie" and not {i["food"] for i in r["ings"]} & set(self.c["other_protein"]):
-            f = next((f for f in self.c["protein_sides"] if enough(f, size[f])), None)
-            if f:
-                out[f] = size[f] * portions
-            else:
-                s["buy"]["eggs"] = (portions, "piece")
-        return out
+    def full_meal(self, r):
+        """Only meat or fish without potatoes, rice or the like needs a side. Bread or flour in it is a coating."""
+        foods = {i["food"] for i in r["ings"]}
+        words = r"\b(%s)(s|es)?\b" % "|".join(map(re.escape, self.c["full_meal_words"]))
+        return (self.group(r) == "veggie" or bool(foods & ((self.starch - set(self.c["coating"])) | set(self.c["filling"])))
+                or bool(re.search(words, " ".join([r["name"], *r["keywords"]]), re.I)))
+
+    def sides(self, r, s, stock, portions):
+        """{food: grams} of the side dish, or nothing for a full meal. What the stock lacks is added to s["buy"]."""
+        if self.full_meal(r):
+            return {}
+        foods = {i["food"] for i in r["ings"]}
+        d = next(d for d in self.c["side_dishes"] if "with" not in d or foods & set(d["with"]))
+        f, g = d["food"], d["grams"] * portions
+        have = stock[f]["grams"] if f in stock else 0
+        if have is not None and g - have > self.c["shortage_tolerance"] * g:
+            s["buy"][f] = (g - have, "g")
+        return {f: g}
 
     def deduct(self, stock, used):
         for f, g in used.items():
-            if g and stock[f]["grams"] is not None:
-                stock[f]["grams"] -= g
+            if g and f in stock and stock[f]["grams"] is not None:
+                stock[f]["grams"] = max(0, stock[f]["grams"] - g)
 
     def plan(self, recipes, stock, slots, fixed=(), recent=()):
         """slots: [(date, meal)]; fixed: [(date, meal, recipe, portions, side)] that stay as they are."""
@@ -138,7 +135,7 @@ class Planner:
         for *_, r, p, side in fixed:
             g = self.group(r); count[kind(g)] += 1; meats[g] = meats.get(g, 0) + 1; taken.add(r["name"])
             self.deduct(stock, self.needs(r, stock, p)[0])
-            self.deduct(stock, {f: min(g, stock[f]["grams"] or 0) for f, g in side.items() if f in stock})
+            self.deduct(stock, side)
         prev_kind, prev_starch = None, frozenset()
         for k, (day, meal) in enumerate(slots):
             owed = {x: max(0, target[x] - count[x]) for x in target}
@@ -160,7 +157,7 @@ class Planner:
             scored = [(self.score(r, stock, day, portions, prev_starch), r) for r in pool]
             s, r = min(scored, key=lambda x: (-round(x[0]["total"], 6), x[1]["name"]))
             self.deduct(stock, s["used"])
-            side = self.sides(r, s, stock, day, portions)
+            side = self.sides(r, s, stock, portions)
             self.deduct(stock, side)
             g = self.group(r); prev_kind = kind(g); prev_starch = frozenset(s["starch"] | (set(side) & self.starch))
             count[prev_kind] += 1; meats[g] = meats.get(g, 0) + 1; taken.add(r["name"])
@@ -320,9 +317,15 @@ def propose(cfg, w, inventory, replan=()):
     return {"result": result, "left": left, "target": target, "slots": slots, "fixed": fixed, "mine": mine}
 
 
-def note_of(score, uses, side, buy):
+def dish_of(cfg, food):
+    """How a side is cooked: "as mash or wedges" for potato."""
+    return next((d["dish"] for d in cfg["side_dishes"] if d["food"] == food), "")
+
+
+def note_of(cfg, score, uses, side, buy):
     extra = ", ".join(f + fmt(g, "g") for f, g in side.items())
-    return f"{MARK} score {score:.0f}\n\nFrom stock: {', '.join(uses) or 'nothing'}\n\nSide: {extra or 'none'}\n\nTo buy: {', '.join(buy) or 'nothing'}"
+    serve = "".join(f"\n\nServe the {f} {dish_of(cfg, f)}" for f in side if dish_of(cfg, f))
+    return f"{MARK} score {score:.0f}\n\nFrom stock: {', '.join(uses) or 'nothing'}\n\nSide: {extra or 'none'}{serve}\n\nTo buy: {', '.join(buy) or 'nothing'}"
 
 
 def shopping_list(buys, inventory):
@@ -379,7 +382,7 @@ def main():
         uses, buy = sorted(s["used"]), sorted(s["buy"])
         extra = ", ".join(f + fmt(g, "g") for f, g in side.items())
         print(f"{day:%a %d %b} {meal:6} {s['total']:3.0f}  {r['name']} ({r['minutes']} min, {p.group(r)})\n      uses: {', '.join(uses) or 'nothing'}\n      side: {extra or '-'}\n      buy:  {', '.join(buy) or 'nothing'}")
-        meals.append((day, meal, r, note_of(s["total"], uses, side, buy)))
+        meals.append((day, meal, r, note_of(cfg, s["total"], uses, side, buy)))
     rows = [f + fmt(x, u) for f, x, u in shopping_list([x[3]["buy"] for x in result if x[2]], inventory)]
     print(f"\nShopping, {len(rows)} items:", "; ".join(rows) or "nothing")
     print("SoLaWi left:", ", ".join(f"{f} {s['grams']:.0f} g" for f, s in sorted(left.items()) if s["solawi"] and s["grams"] and s["grams"] > 1) or "nothing")
@@ -415,11 +418,17 @@ def selftest(cfg):
     # a meal entered by hand counts towards the target
     kept = p.plan(pool, stock, slots[1:], fixed=[(mon, "dinner", pool[0], 2, {"potato": 400})])[0]
     assert "fish" not in [p.group(x[2]) for x in kept]
-    # a veggie meal without protein gets one: from stock if there is any, otherwise eggs to buy
-    dish = rec("v", 20, ("carrot", 400, "g"), ("rice", 150, "g"))
-    s = p.score(dish, stock, mon, 2)
-    assert p.sides(dish, s, stock, mon, 2) == {} and s["buy"]["eggs"] == (2, "piece")
-    assert p.sides(dish, p.score(dish, stock, mon, 2), {**stock, "tofu": item(400, 9, False)}, mon, 2) == {"tofu": 200}
+    # a side dish goes with meat or fish only, never with a full meal; what is missing is bought
+    side = lambda r, have=stock: (lambda s: (p.sides(r, s, have, 2), s["buy"]))(p.score(r, have, mon, 2))
+    named = lambda name, *ings: rec(name, 20, *ings)
+    pork, tuna = ("pork", 250, "g"), ("tinned tuna", 200, "g")
+    potato, rice = p.c["side_dishes"][-1], p.c["side_dishes"][0]
+    assert potato["food"] == "potato" and side(named("Escalope", ("ham", 200, "g"), ("bread", 100, "g")))[0] == {"potato": 2 * potato["grams"]}
+    for full in (named("Tuna", tuna, ("pasta", 300, "g")), named("Pork stew", pork), named("Fish curry", tuna), named("Omelette", ("eggs", 4, "piece")), named("Rice bowl", ("carrot", 400, "g"), ("rice", 150, "g"))):
+        assert side(full)[0] == {}, full["name"]
+    assert side(named("Chop", ("ham", 200, "g")), {"ham": stock["ham"]}) == ({"potato": 2 * potato["grams"]}, {"potato": (2 * potato["grams"], "g")})
+    assert side(named("Strips", ("ham", 200, "g"), (rice["with"][0], 2, "tbsp")))[0] == {rice["food"]: 2 * rice["grams"]}
+    assert side_of(note_of(cfg, 5, [], {"potato": 400}, [])) == {"potato": 400} and potato["dish"] in note_of(cfg, 5, [], {"potato": 400}, [])
     # skipped groups are never picked
     assert "lamb" not in [p.group(x[2]) for x in p.plan(pool + [rec("lamb", 5, ("lamb", 200, "g"), ("carrot", 400, "g"), ("ham", 200, "g"))], stock, slots)[0]]
     # known dishes gain, hard-to-buy ingredients cost, "would not cook" is never picked
@@ -449,7 +458,7 @@ def selftest(cfg):
     have = stock_from(p, three, mon)
     assert set(have) == {"rice", "pasta"} and restock(three) == {"pasta", "mustard"}, have
     assert p.needs(rec("b", 20, ("rice", 150, "g"), ("mustard", 1, "tbsp")), have, 2)[1] == {"mustard": (1, "tbsp")}
-    assert p.sides(dish, {"starch": set(), "veg_g": 999, "used": {}, "buy": {}}, {"pasta": have["pasta"], "tofu": item(400, 9, False)}, mon, 2)["pasta"] == 150
+    assert side(named("Strips", ("ham", 200, "g"), (rice["with"][0], 2, "tbsp")), {"ham": stock["ham"], "rice": have["rice"]})[1].get("rice") is None
     # stock never goes negative
     assert all(s["grams"] >= 0 for s in p.plan(pool, stock, slots)[1].values())
     print("selftest ok")

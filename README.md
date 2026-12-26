@@ -9,7 +9,8 @@ network and VPN.
 "Plan" plans a week of meals from the same stock: pick the days, look at the preview with what each meal
 uses and what to buy, swap single meals, then save it to Tandoor's meal plan. Meals entered by hand stay.
 "Would cook" and "Would not" set those keywords on the recipe. Recipes tagged "special occasion" are never
-suggested; plan them by hand. The planning itself is `planner.py`, which
+suggested; plan them by hand. A side dish is added only to meat or fish without potatoes, rice or the like
+(`side_dishes` in `planner.json`), never to a full meal such as pasta, a curry or a stew. The planning itself is `planner.py`, which
 also works on the command line (`python3 planner.py --help`).
 
 ## Cooked meals

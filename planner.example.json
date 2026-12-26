@@ -11,7 +11,6 @@
   "hard_to_buy_penalty": 25,
   "hard_to_buy": ["smoked mackerel fillets"],
   "skip_groups": ["lamb"],
-  "protein_sides": ["eggs", "tofu", "tempeh"],
   "weights": {"solawi": 25, "spoils_soon": 25, "few_purchases": 25, "time_weekday": 15, "time_weekend": 5, "complete_plate": 10},
   "same_starch_penalty": 10,
   "max_minutes_weekday": 60,
@@ -19,7 +18,13 @@
   "shortage_tolerance": 0.2,
   "no_repeat_days": 21,
   "veg_grams_per_portion": 160,
-  "side_grams_per_portion": {"veg": 120, "potato": 200, "bread": 60, "pasta": 75, "eggs": 60, "tofu": 100, "tempeh": 80},
+  "side_dishes": [
+    {"food": "rice", "dish": "steamed", "grams": 75, "with": ["soy sauce", "hoisin sauce", "teriyaki sauce", "black bean sauce", "miso paste", "fish sauce", "coconut milk"]},
+    {"food": "potato", "dish": "as mash or wedges", "grams": 200}
+  ],
+  "coating": ["bread", "flour", "self-raising flour", "bread flour"],
+  "filling": ["lentils", "red split lentils", "green lentils", "chickpeas", "white beans", "cannellini beans", "borlotti beans", "black beans", "butter beans", "beans", "refried beans", "kidney beans", "mixed beans"],
+  "full_meal_words": ["curry", "curries", "stew", "soup", "pasta", "bolognese", "lasagne", "pizza", "noodle", "risotto", "pie", "salad", "burger", "bun", "sandwich", "wrap", "taco", "toast", "omelette", "frittata", "shakshuka", "casserole", "niçoise", "caesar", "ravioli", "dumpling", "calzone", "melt", "broth", "sarnie", "vindaloo", "jalfrezi", "butter chicken"],
   "exclude_keywords": {"dinner": ["dessert", "breakfast", "starter", "special occasion"], "lunch": ["dessert", "breakfast", "special occasion"]},
   "staples": ["olive oil", "extra virgin olive oil", "oil", "red wine vinegar", "vinegar red wine", "vinegar", "sea salt", "salt", "black pepper", "water"],
   "pantry_starter_list": ["tomato puree", "vegetable stock", "pasta", "rice", "tinned tomatoes", "chickpeas", "soy sauce", "mustard"],

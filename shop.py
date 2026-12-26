@@ -2,7 +2,7 @@
 
 The app only touches entries it wrote itself (table "shop" in the journal). Tandoor's own function is not used, it ignores amounts.
 """
-import datetime as dt, math, re
+import datetime as dt, math
 
 import names, planner
 
@@ -43,10 +43,6 @@ def needed(cfg, meals, inventory, start, today):
                     have["grams"] -= take
                 if grams - take > cfg["shortage_tolerance"] * grams:
                     buy.append((f, grams - take, "g"))
-            # the planner's "eggs as protein" is in the note's To buy line only
-            line = re.search(r"^To buy: (.*)$", entry["note"] or "", re.M)
-            if line and "eggs" in line[1].split(", ") and "eggs" not in {i["food"] for i in r["ings"]} | set(side):
-                buy.append(("eggs", math.ceil(portions), "piece"))
         if day >= start:
             for f, x, u in buy:
                 total[(f, u)] = total.get((f, u), 0) + x

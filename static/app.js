@@ -106,7 +106,7 @@ function mealCard(m, i) {
   const tag = (mark, text) => btn('mark', text, 'btn' + (m.mark === mark ? ' sel' : ''), `data-i="${i}" data-value="${mark}" aria-pressed="${m.mark === mark}"`);
   return `<div class="meal">${picture(m)}<small>${day(m.date)}, ${m.meal}${m.cooked ? ', cooked' : m.hand ? ', entered by hand' : ''}${m.new && m.recipe ? ', not saved' : ''}</small>
     <b>${esc(m.name)}</b>${m.minutes ? `<small>${m.minutes} min</small>` : ''}
-    ${list('Uses', m.uses.map(food))}${list('Side', m.side.map((f) => `${food(f)} ${f.grams} g`))}${list('Buy', m.buy.map(food))}
+    ${list('Uses', m.uses.map(food))}${list('Side', m.side.map((f) => `${food(f)} ${f.grams} g${f.dish ? ' ' + esc(f.dish) : ''}`))}${list('Buy', m.buy.map(food))}
     <div class="marks">${m.hand ? '' : btn('swap', 'Swap', 'btn', `data-i="${i}" aria-label="Swap ${esc(m.name)}"`)}${m.recipe ? tag('yes', 'Would cook') + tag('no', 'Would not') : ''}</div></div>`;
 }
 

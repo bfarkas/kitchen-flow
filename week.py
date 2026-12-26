@@ -55,7 +55,7 @@ def view(cfg, start, draft, meals, stock=()):
 
     out = [{"date": m["day"].isoformat(), "meal": m["meal"], "name": m["name"], "recipe": m["recipe"] and m["recipe"]["id"], "picture": m["recipe"] and m["recipe"]["picture"],
             "minutes": m["recipe"] and m["recipe"]["minutes"], "mark": mark(m["recipe"]), "hand": m["hand"], "cooked": m["cooked"], "new": m["entry"] is None,
-            "uses": [named(f) for f in m["uses"]], "side": [{**named(f), "grams": round(g)} for f, g in m["side"].items()],
+            "uses": [named(f) for f in m["uses"]], "side": [{**named(f), "grams": round(g), "dish": planner.dish_of(cfg, f)} for f, g in m["side"].items()],
             "buy": [named(f) for f in sorted(m["buy"])]} for m in ordered(meals)]
     shop = [{**named(f), "amount": planner.fmt(x, u).strip()} for f, x, u in planner.shopping_list([m["buy"] for m in meals], stock)] if draft else []
     return {"start": start.isoformat(), "meals": cfg["meals"], "draft": draft, "plan": out, "shopping": shop}
@@ -89,7 +89,7 @@ def plan(cfg, req):
     for day, kind, r, s, side in got["result"]:
         if r:
             new.append(meal(day, kind, r, uses=sorted(s["used"]), side=side, buy=s["buy"], servings=cfg["portions"],
-                            note=planner.note_of(s["total"], sorted(s["used"]), side, sorted(s["buy"]))))
+                            note=planner.note_of(cfg, s["total"], sorted(s["used"]), side, sorted(s["buy"]))))
         else:
             new.append(meal(day, kind, name="Nothing fits"))
     kept = [from_entry(e, w["byid"]) for e in w["inside"] if e not in got["mine"]]
@@ -123,7 +123,7 @@ def swap(cfg, req):
     if not r:
         raise Refused("No other recipe fits this meal")
     new = meal(day, kind, r, uses=sorted(s["used"]), side=side, buy=s["buy"], servings=cfg["portions"],
-               note=planner.note_of(s["total"], sorted(s["used"]), side, sorted(s["buy"])))
+               note=planner.note_of(cfg, s["total"], sorted(s["used"]), side, sorted(s["buy"])))
     if at["entry"]:
         d["old"] = d["old"] + [{"id": at["entry"]}]
     d.update(meals=rest + [new], stock=stock)
