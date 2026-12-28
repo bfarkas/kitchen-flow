@@ -209,14 +209,14 @@ def picture(url):
 CACHE = {}  # recipe id -> (what the recipe list said about it, when it was read, the recipe)
 
 
-def all_recipes():
-    """Every recipe. One is read again when the list says it changed, or after an hour (a food may have been renamed)."""
+def all_recipes(max_age=7200):
+    """Every recipe. One is read again when the list says it changed, or once it is too old (a food may have been renamed)."""
     def stamp(x):
         return x.get("updated_at") and (x["updated_at"], str(x.get("keywords")))
 
     def get(x):
         had = CACHE.get(x["id"])
-        if had and stamp(x) and had[0] == stamp(x) and time.monotonic() - had[1] < 3600:
+        if had and stamp(x) and had[0] == stamp(x) and time.monotonic() - had[1] < max_age:
             return dict(had[2])
         r = load_recipe(x["id"])
         CACHE[x["id"]] = (stamp(x), time.monotonic(), r)

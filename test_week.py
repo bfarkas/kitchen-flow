@@ -158,6 +158,19 @@ class Grid(Week):
         week.save(CFG, self.ask())
         self.assertIn(first, self.t.plan)
 
+    def test_reading_ahead_renews_recipes_before_a_tap_has_to(self):
+        with mock.patch.object(planner, "CACHE", {}), mock.patch.object(planner.time, "monotonic") as clock:
+            for r in self.t.recipes.values():
+                r["updated_at"] = "2027-02-01"
+            clock.return_value = 0
+            planner.all_recipes()
+            clock.return_value = 4000
+            with mock.patch.object(planner, "load_recipe", side_effect=planner.load_recipe) as load:
+                planner.all_recipes()
+                self.assertEqual(load.call_count, 0)
+                planner.all_recipes(3600)
+                self.assertEqual(load.call_count, len(self.t.recipes))
+
     def test_three_suggestions_with_the_fewest_purchases_and_others_on_request(self):
         stock = [{"food": {"name": "tofu"}, "amount": "900", "unit": {"name": "g"}, "expires": "2099-01-01", "note": "",
                   "created_at": "2026-12-01T10:00:00", "inventory_location": {"is_freezer": False}}]

@@ -92,7 +92,7 @@ def all_foods():
 def keep_foods_fresh():
     """Read the list before it gets old, so that no tap has to wait for it."""
     while True:
-        for read in (read_foods, planner.all_recipes):
+        for read in (read_foods, lambda: planner.all_recipes(3600)):  # well before a tap would read them again
             try:
                 read()
             except Exception as e:  # Tandoor not up yet: both are still read on demand
