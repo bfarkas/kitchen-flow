@@ -16,6 +16,10 @@ def tables(db):
     return db
 
 
+def rank(meal):
+    return planner.MEALS.index(meal) if meal in planner.MEALS else len(planner.MEALS)
+
+
 def round_up(amount, unit):
     whole = ("g", "ml", "package", "can")  # nobody sells half a pack
     return math.ceil(amount - 0.01) if unit in whole else math.ceil(amount * 2 - 0.01) / 2
@@ -26,23 +30,21 @@ def needed(cfg, meals, inventory, start, today):
     p = planner.Planner(cfg)
     stock = planner.stock_from(p, inventory, today)
     total = {}
-    for day, entry, r in sorted(meals, key=lambda m: (m[0], planner.meal_of(m[1]) != "lunch", m[1]["id"])):
+    for day, entry, r in sorted(meals, key=lambda m: (m[0], rank(planner.meal_of(m[1])), m[1]["id"])):
         portions, buy = float(entry["servings"]) or cfg["portions"], []
         for ing in r["ings"]:  # one line at a time, so two lines of the same food add up
             used, missing = p.needs({**r, "ings": [ing]}, stock, portions)
             p.deduct(stock, used)
             buy += [(f, x, u) for f, (x, u) in missing.items()]
-        if planner.is_mine(entry):
-            side = planner.side_of(entry["note"])
-            for f, grams in side.items():
-                have = stock.get(f)
-                if have and (have.get("basic") or have["grams"] is None):
-                    continue
-                take = min(grams, have["grams"]) if have else 0
-                if have:
-                    have["grams"] -= take
-                if grams - take > cfg["shortage_tolerance"] * grams:
-                    buy.append((f, grams - take, "g"))
+        for f, grams in planner.side_of(entry["note"]).items():
+            have = stock.get(f)
+            if have and (have.get("basic") or have["grams"] is None):
+                continue
+            take = min(grams, have["grams"]) if have else 0
+            if have:
+                have["grams"] -= take
+            if grams - take > cfg["shortage_tolerance"] * grams:
+                buy.append((f, grams - take, "g"))
         if day >= start:
             for f, x, u in buy:
                 total[(f, u)] = total.get((f, u), 0) + x

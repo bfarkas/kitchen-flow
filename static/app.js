@@ -115,7 +115,7 @@ function weekSheet() {
   if (!w) return sheet('Plan the week', 'Close', '<p role="status">Loading…</p>', 'tall');
   const pick = (kind) => `<div class="lab">${kind === 'lunch' ? 'Lunches' : 'Dinners'}</div><div class="days">${DAYS.map((d) => btn('day', d, 'btn' + (ui.days[kind].includes(d) ? ' sel' : ''), `data-field="${kind}" data-value="${d}" aria-pressed="${ui.days[kind].includes(d)}"`)).join('')}</div>`;
   const shop = w.shopping.map((f) => `<li>${food(f)} ${esc(f.amount)}</li>`).join('');
-  return sheet('Plan the week', 'Close', `${w.draft ? '' : stockCheck()}
+  return sheet('Plan the week', 'Close', `${btn('openWeek', 'Back to the week', 'btn wide')}${w.draft ? '' : stockCheck()}
     <label for="start">From</label><input id="start" type="date" value="${esc(ui.start)}">${pick('dinner')}${pick('lunch')}
     ${btn('plan', ui.busy ? 'Working…' : w.draft ? 'Plan again' : 'Plan these meals', 'btn wide' + (w.draft ? '' : ' main'), 'style="margin-top:14px"')}
     ${w.plan.map(mealCard).join('') || '<p>Nothing planned for this week yet.</p>'}
@@ -212,7 +212,8 @@ function tickRow(n) {
 function sheets() {
   if (ui.sheet === 'delivery') return deliverySheet();
   if (ui.sheet === 'away') return awaySheet();
-  if (ui.sheet === 'week') return weekSheet();
+  if (ui.sheet === 'week') return gridView();
+  if (ui.sheet === 'plan') return weekSheet();
   if (ui.sheet === 'cook') return cookSheet();
   if (ui.sheet === 'add') return sheet('Add food', 'Done', `<input id="search" type="text" autocomplete="off" aria-label="Food name" placeholder="Type the first letters" value="${esc(ui.q)}"><div class="lab" id="to">Add to</div><div class="seg" role="group" aria-labelledby="to">${Object.entries(PLACES).map(([k, v]) => btn('addPlace', v, 'btn' + (ui.addPlace === k ? ' sel' : ''), `data-place="${k}" aria-pressed="${ui.addPlace === k}"`)).join('')}</div>${btn('openDelivery', 'Paste a SoLaWi delivery', 'btn wide', 'style="margin-top:8px"')}${toast('')}<div id="hits">${hitList()}</div>`, 'tall');
   if (ui.sheet === 'edit') return editSheet();
@@ -228,18 +229,19 @@ function sheets() {
 
 function render() {
   const scroll = {};
-  app.querySelectorAll('[data-scroll]').forEach((el) => { scroll[el.dataset.scroll] = el.scrollTop; });
+  if (grid.drag) return;
+  app.querySelectorAll('[data-scroll]').forEach((el) => { scroll[el.dataset.scroll] = [el.scrollTop, el.scrollLeft]; });
   if (!ui.data) {
     app.innerHTML = `<div class="head"><div><h2>Kitchen</h2><p role="status">${esc(ui.error || 'Loading…')}</p></div></div>${ui.error ? btn('reload', 'Try again', 'btn wide') : ''}`;
     return;
   }
-  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('openWeek', 'Plan week', 'tool')}${btn('openAway', 'Put away', 'tool')}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
+  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('openWeek', 'Week plan', 'tool')}${btn('openAway', 'Put away', 'tool')}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
     <div class="todays">${todayCards()}</div>
     <main class="cols">${Object.keys(PLACES).map(column).join('')}</main>
     <div aria-live="polite">${ui.sheet ? '' : (ui.error ? `<div class="toast page-toast" role="alert"><p>${esc(ui.error)}</p>${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>` : toast('page-toast'))}</div>
     <nav class="nav" aria-label="Places">${Object.entries(PLACES).map(([k, v]) => btn('tab', svg(k) + v, `tab ${k}${ui.place === k ? ' on' : ''}`, `data-place="${k}" aria-pressed="${ui.place === k}"`)).join('')}${btn('openWeek', svg('week') + 'Plan', 'tab')}${btn('openAway', svg('bag') + 'Put away', 'tab')}${btn('openAdd', svg('plus') + 'Add', 'tab add')}</nav>
     ${sheets()}`;
-  app.querySelectorAll('[data-scroll]').forEach((el) => { el.scrollTop = scroll[el.dataset.scroll] || 0; });
+  app.querySelectorAll('[data-scroll]').forEach((el) => { [el.scrollTop, el.scrollLeft] = scroll[el.dataset.scroll] || [0, 0]; });
 }
 
 async function call(path, body) {
@@ -398,7 +400,7 @@ app.addEventListener('click', (ev) => {
   if (act === 'own') return ui.own.trim() ? write('/api/add', { name: ui.own.trim(), place: 'pantry', basic: true }, () => { ui.own = ''; }, `Adding ${ui.own.trim()}…`) : undefined;
   if (act === 'save') return write('/api/book', { ...ui.draft, ...names(), action: 'edit' }, () => { ui.place = ui.draft.place; ui.sheet = null; });
   if (act === 'basics') { ui.ticks = [...ui.data.basics]; ui.ticked = {}; ui.failed = {}; }
-  if (act === 'openWeek') { ui.sheet = 'week'; ui.toast = null; ui.week = null; render(); return week('/api/week?start=' + ui.start); }
+  if (act === 'openWeek') return openGrid();
   const start = ui.start;
   if (act === 'plan') return week('/api/plan', { start, meals: ui.days });
   if (act === 'saveWeek') return week('/api/save', { start });
@@ -450,5 +452,5 @@ app.addEventListener('input', (ev) => {
 });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && ui.sheet) { ui.sheet = null; render(); } });
 // The other phone may have booked something meanwhile.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui.sheet && !ui.busy && !saving) { ui.toast = null; load(); } });
-load();
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !ui.sheet && !ui.busy && !saving) { ui.toast = null; load(); }
+  if (!document.hidden && ui.sheet === 'week') loadGrid(); });

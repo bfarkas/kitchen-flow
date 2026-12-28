@@ -6,7 +6,12 @@ A page for the phone and tablet home screen: stock by fridge, freezer and pantry
 keeps a small undo journal in `data/`. It has no login, so it must only be reachable from your home
 network and VPN.
 
-"Plan" plans a week of meals from the same stock: pick the days, look at the preview with what each meal
+"Plan" shows the week as a grid: days across, breakfast, lunch and dinner down. Drag a meal to another cell (on a
+phone, hold it first), add any text such as "leftovers?", put a note on a meal, or ask for three dishes that fit a
+cell: cooked from what is at home, with as little to buy as possible. Every change goes to Tandoor's meal plan at
+once and can be undone. A planner meal you move or edit is kept when the week is planned again.
+
+"Plan automatically" plans a week of meals from the same stock: pick the days, look at the preview with what each meal
 uses and what to buy, swap single meals, then save it to Tandoor's meal plan. Meals entered by hand stay.
 "Would cook" and "Would not" set those keywords on the recipe. Recipes tagged "special occasion" are never
 suggested; plan them by hand. A side dish is added only to meat or fish without potatoes, rice or the like

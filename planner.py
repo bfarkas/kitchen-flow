@@ -17,7 +17,7 @@ stay too, without using stock a second time. To keep a planned meal, delete "[pl
 Tag a recipe in Tandoor with the keyword "would cook" to prefer it, or "would not cook" to never see it.
 Tag it "Kids favorite" to prefer it even more (kids_favorite_bonus in planner.json).
 """
-import argparse, datetime as dt, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+import argparse, datetime as dt, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
@@ -28,6 +28,9 @@ DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 MARK = "[planner]"
 PICTURE = re.compile(r"/media/recipes/[\w-]+\.(jpe?g|png|webp|gif)")
 COOKED = "[cooked]"  # set by the app: the food has left the stock already
+KEPT = "[kept]"  # a planner meal that was moved or edited: it stays when the week is planned again
+MY_NOTE = "\n\nMy note: "  # what the user wrote, after what the planner wrote
+MEALS = ("breakfast", "lunch", "dinner")
 
 
 class Planner:
@@ -128,12 +131,14 @@ class Planner:
     def plan(self, recipes, stock, slots, fixed=(), recent=()):
         """slots: [(date, meal)]; fixed: [(date, meal, recipe, portions, side)] that stay as they are."""
         stock = {f: dict(s) for f, s in stock.items()}
-        portions, n = self.c["portions"], len(slots) + len(fixed)
+        portions, n = self.c["portions"], len(slots) + sum(x[1] != "breakfast" for x in fixed)
         target = {k: int(v * n / 7 + 0.5) for k, v in self.c["per_7_meals"].items()}
         kind = lambda g: g if g in ("fish", "veggie") else "meat"
         count, meats, taken, out = {"fish": 0, "meat": 0, "veggie": 0}, {}, set(recent), []
-        for *_, r, p, side in fixed:
-            g = self.group(r); count[kind(g)] += 1; meats[g] = meats.get(g, 0) + 1; taken.add(r["name"])
+        for _, at, r, p, side in fixed:
+            if at != "breakfast":  # breakfast does not count towards the fish and meat targets
+                g = self.group(r); count[kind(g)] += 1; meats[g] = meats.get(g, 0) + 1
+            taken.add(r["name"])
             self.deduct(stock, self.needs(r, stock, p)[0])
             self.deduct(stock, side)
         prev_kind, prev_starch = None, frozenset()
@@ -201,6 +206,25 @@ def picture(url):
     return path if PICTURE.fullmatch(path) else None
 
 
+CACHE = {}  # recipe id -> (what the recipe list said about it, when it was read, the recipe)
+
+
+def all_recipes():
+    """Every recipe. One is read again when the list says it changed, or after an hour (a food may have been renamed)."""
+    def stamp(x):
+        return x.get("updated_at") and (x["updated_at"], str(x.get("keywords")))
+
+    def get(x):
+        had = CACHE.get(x["id"])
+        if had and stamp(x) and had[0] == stamp(x) and time.monotonic() - had[1] < 3600:
+            return dict(had[2])
+        r = load_recipe(x["id"])
+        CACHE[x["id"]] = (stamp(x), time.monotonic(), r)
+        return dict(r)
+    with ThreadPoolExecutor(6) as ex:
+        return list(ex.map(get, pages("/api/recipe/")))
+
+
 def load_recipe(rid):
     r = api("GET", f"/api/recipe/{rid}/")
     return {"id": r["id"], "name": r["name"], "servings": r["servings"] or 1, "minutes": (r["working_time"] or 0) + (r["waiting_time"] or 0),
@@ -252,8 +276,28 @@ def restock(entries):
     return {f for f, amount in level.items() if amount < 1}
 
 
+def split_note(note):
+    """(cooked mark, what the planner wrote, what the user wrote)."""
+    rest, head = note or "", ""
+    if rest.startswith(COOKED):
+        head, rest = COOKED + "\n", rest[len(COOKED):].removeprefix("\n")
+    if rest.startswith((MARK, KEPT)) or "\nTo buy: " in rest:
+        system, _, mine = rest.partition(MY_NOTE)
+        return head, system, mine
+    return head, "", rest
+
+
+def join_note(head, system, mine):
+    return head + (system + (MY_NOTE + mine if mine else "") if system else mine)
+
+
+def keep_note(head, system, mine):
+    """The note of a planner meal the user has touched: no longer replaced by planning again."""
+    return join_note(head, system.replace(MARK, KEPT, 1) if system.startswith(MARK) else system, mine)
+
+
 def side_of(note):
-    line = re.search(r"^Side: (.*)$", note or "", re.M)
+    line = re.search(r"^Side: (.*)$", (note or "").split(MY_NOTE)[0], re.M)
     return {names.canon(f): float(g) for f, g in re.findall(r"([^,]+?) (\d+) g(?:, |$)", line[1])} if line else {}
 
 
@@ -289,8 +333,7 @@ def is_mine(e):
 
 def week(cfg, start, days=7):
     """What Tandoor holds for a period: the recipes, its meal plan entries, and what was cooked just before."""
-    with ThreadPoolExecutor(6) as ex:
-        recipes = list(ex.map(load_recipe, [r["id"] for r in pages("/api/recipe/")]))
+    recipes = all_recipes()
     byid = {r["id"]: r for r in recipes}
     dates = [start + dt.timedelta(days=i) for i in range(days)]
     since = start - dt.timedelta(days=cfg["no_repeat_days"])

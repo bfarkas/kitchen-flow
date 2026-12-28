@@ -4,7 +4,7 @@ shortcut: the unsaved preview lives in memory, shared by all phones and gone aft
 """
 import datetime as dt, re
 
-import names, planner
+import names, planner, shop
 
 DRAFT = {}  # start date -> preview that is not saved yet
 
@@ -32,8 +32,8 @@ def from_entry(e, byid):
     note = e["note"] or ""
 
     def listed(label):
-        line = re.search(rf"^{label}: (.*)$", note, re.M)
-        return [x for x in line[1].split(", ") if x != "nothing"] if line and planner.is_mine(e) else []
+        line = re.search(rf"^{label}: (.*)$", planner.split_note(note)[1], re.M)
+        return [x for x in line[1].split(", ") if x != "nothing"] if line else []
 
     r = byid.get((e["recipe"] or {}).get("id"))
     return meal(planner.day_of(e), planner.meal_of(e), r, name=r["name"] if r else e["title"], uses=listed("From stock"), side=planner.side_of(note),
@@ -41,7 +41,7 @@ def from_entry(e, byid):
 
 
 def ordered(meals):
-    return sorted(meals, key=lambda m: (m["day"], m["meal"] != "lunch", m["entry"] or 0))
+    return sorted(meals, key=lambda m: (m["day"], shop.rank(m["meal"]), m["entry"] or 0))
 
 
 def inventory():
@@ -165,3 +165,171 @@ def mark(cfg, req):
             if r["id"] == rid:
                 r["keywords"] = now
     return shown(cfg, date(req))
+
+
+# --- The week as a grid: days across, meals down. Every change is written to Tandoor at once. ----------------
+TIMES = {"breakfast": "08:00", "lunch": "12:30", "dinner": "18:30"}
+UNDO = {}  # token -> how to take a change back; gone after a restart
+TITLE = 64  # Tandoor's limit for a meal without a recipe
+
+
+def entry_view(e):
+    r = e["recipe"]
+    return {"id": e["id"], "date": planner.day_of(e).isoformat(), "meal": planner.meal_of(e), "name": r["name"] if r else e["title"],
+            "recipe": r and r["id"], "note": planner.split_note(e["note"])[2], "cooked": planner.is_cooked(e)}
+
+
+def between(first, last):
+    return [e for e in planner.pages(f"/api/meal-plan/?from_date={first}&to_date={last}") if first <= planner.day_of(e) <= last]
+
+
+def grid(cfg, start):
+    entries = between(start, start + dt.timedelta(days=6))
+    return {"start": start.isoformat(), "entries": [entry_view(e) for e in sorted(entries, key=lambda e: e["id"])]}
+
+
+def slot(cfg, day, meal):
+    """The fields that put a meal plan entry into a cell."""
+    if meal not in planner.MEALS:
+        raise Refused("That is not a meal")
+    types = {t["name"].lower(): t for t in planner.pages("/api/meal-type/")}
+    time = {**TIMES, **cfg.get("meal_times", {})}[meal]
+    if meal not in types:
+        types[meal] = planner.api("POST", "/api/meal-type/", {"name": meal.capitalize(), "time": time})
+    when = dt.datetime.combine(dt.date.fromisoformat(day), dt.time.fromisoformat(time), planner.ZoneInfo("Europe/Berlin")).isoformat()
+    return {"from_date": when, "to_date": when, "meal_type": types[meal]}
+
+
+def body_of(e):
+    r = e["recipe"]
+    return {"recipe": r and {"id": r["id"], "name": r["name"]}, "title": e["title"] or "", "note": e["note"] or "", "servings": float(e["servings"]),
+            "from_date": e["from_date"], "to_date": e.get("to_date") or e["from_date"], "meal_type": e["meal_type"]}
+
+
+def done(cfg, req, text, back, days, recipe):
+    """The answer to a change: the week as it is now, and how to undo. DRAFT previews no longer match it."""
+    DRAFT.clear()
+    token = str(max(map(int, UNDO), default=0) + 1)
+    UNDO[token] = (back, days, recipe)
+    for old in list(UNDO)[:-20]:
+        del UNDO[old]
+    return {**grid(cfg, date(req)), "text": text, "undo": token, "days": days, "shop": recipe}
+
+
+def entry(req):
+    return planner.api("GET", f"/api/meal-plan/{int(req['id'])}/")
+
+
+def move(cfg, req):
+    e = entry(req)
+    to = slot(cfg, req["date"], req["meal"])
+    before = {k: body_of(e)[k] for k in ("from_date", "to_date", "meal_type", "note")}
+    planner.api("PATCH", f"/api/meal-plan/{e['id']}/", {**to, "note": planner.keep_note(*planner.split_note(e["note"]))})
+    name = entry_view(e)["name"]
+    return done(cfg, req, f"{name} moved to {dt.date.fromisoformat(req['date']):%a} {req['meal']}",
+                lambda: planner.api("PATCH", f"/api/meal-plan/{e['id']}/", before),
+                [planner.day_of(e).isoformat(), req["date"]], bool(e["recipe"]))
+
+
+def user_note(req):
+    text = str(req.get("note") or "").strip()[:1000]
+    while text.startswith((planner.MARK, planner.KEPT, planner.COOKED)):  # these words steer the planner
+        text = text.split("]", 1)[1].strip()
+    return text
+
+
+def add(cfg, req):
+    title = str(req.get("title") or "").strip()[:TITLE]
+    recipe, note = None, user_note(req)
+    if req.get("recipe"):
+        r = planner.load_recipe(int(req["recipe"]))
+        recipe, title = {"id": r["id"], "name": r["name"]}, ""
+        p = planner.Planner(cfg)
+        stock = planner.stock_from(p, inventory(), dt.date.today())
+        score = p.score(r, stock, dt.date.fromisoformat(req["date"]), cfg["portions"])
+        side = p.sides(r, score, stock, cfg["portions"]) if req["meal"] != "breakfast" else {}
+        system = planner.note_of(cfg, score["total"], sorted(score["used"]), side, sorted(score["buy"]))
+        note = planner.keep_note("", system, note)
+    elif not title:
+        raise Refused("Type a name first")
+    new = planner.api("POST", "/api/meal-plan/", {"recipe": recipe, "title": title, "note": note, "servings": cfg["portions"],
+                                                  **slot(cfg, req["date"], req["meal"])})
+    return done(cfg, req, f"{recipe['name'] if recipe else title} added",
+                lambda: planner.api("DELETE", f"/api/meal-plan/{new['id']}/"), [req["date"]], bool(recipe))
+
+
+def change(cfg, req):
+    """A new note, and for a meal without a recipe a new name."""
+    e = entry(req)
+    head, system, _ = planner.split_note(e["note"])
+    before = {"title": e["title"] or "", "note": e["note"] or ""}
+    new = {"note": planner.keep_note(head, system, user_note(req))}
+    if not e["recipe"]:
+        new["title"] = str(req.get("title") or "").strip()[:TITLE] or e["title"]
+    planner.api("PATCH", f"/api/meal-plan/{e['id']}/", new)
+    return done(cfg, req, "Saved", lambda: planner.api("PATCH", f"/api/meal-plan/{e['id']}/", before), [], False)
+
+
+def remove(cfg, req):
+    e = entry(req)
+    body = body_of(e)
+    planner.api("DELETE", f"/api/meal-plan/{e['id']}/")
+    return done(cfg, req, f"{entry_view(e)['name']} removed", lambda: planner.api("POST", "/api/meal-plan/", body),
+                [planner.day_of(e).isoformat()], bool(e["recipe"]))
+
+
+def undo(cfg, req):
+    step = UNDO.pop(str(req["undo"]), None)
+    if not step:
+        raise Refused("That cannot be undone any more")
+    back, days, recipe = step
+    back()
+    DRAFT.clear()
+    return {**grid(cfg, date(req)), "text": "Undone", "days": days, "shop": recipe}
+
+
+def suggest(cfg, start, day, meal, page):
+    """Three dishes for one cell: cooked from what is at home first, with as little to buy as possible."""
+    if meal not in planner.MEALS:
+        raise Refused("That is not a meal")
+    p, today = planner.Planner(cfg), dt.date.today()
+    recipes = planner.all_recipes()
+    byid = {r["id"]: r for r in recipes}
+    entries = between(start - dt.timedelta(days=cfg["no_repeat_days"]), start + dt.timedelta(days=6))
+    taken = {e["recipe"]["id"] for e in entries if e["recipe"]}
+    stock = planner.stock_from(p, inventory(), today)
+    for e in entries:  # what other meals still to come will use is not there any more
+        r = e["recipe"] and byid.get(e["recipe"]["id"])
+        if r and planner.day_of(e) >= max(today, start) and not planner.is_cooked(e):
+            p.deduct(stock, p.needs(r, stock, float(e["servings"]) or cfg["portions"])[0])
+            p.deduct(stock, planner.side_of(e["note"]))
+    skip = {w.lower() for w in cfg["exclude_keywords"].get(meal, ["dessert"])}
+
+    def fits(r):
+        words = {w.lower() for w in r["keywords"]}
+        if r["id"] in taken or cfg["no_keyword"].lower() in words or words & skip or p.group(r) in cfg["skip_groups"]:
+            return False
+        if meal == "breakfast" and "breakfast" not in words:
+            return False
+        if day.weekday() < 5 and r["minutes"] > cfg["max_minutes_weekday"]:
+            return False
+        return any(i["food"] not in p.staples and not i["optional"] for i in r["ings"])
+
+    ranked = []
+    for r in filter(fits, recipes):
+        s = p.score(r, stock, day, cfg["portions"])
+        if meal != "breakfast":
+            p.sides(r, s, stock, cfg["portions"])
+        ranked.append((not s["used"], len(s["buy"]), -round(s["total"], 6), r["name"], r["id"], r, s))
+    ranked.sort(key=lambda x: x[:5])
+    at = page * 3 if 0 <= page * 3 < len(ranked) else 0
+    return {"page": at // 3, "more": len(ranked) > 3, "ideas": [
+        {"recipe": r["id"], "name": r["name"], "minutes": r["minutes"], "picture": r.get("picture"),
+         "uses": [named(f) for f in sorted(s["used"])], "buy": [named(f) for f in sorted(s["buy"])]} for *_, r, s in ranked[at:at + 3]]}
+
+
+def find(q):
+    """Recipes whose name holds every typed word."""
+    words = q.lower().split()
+    hits = [x for x in planner.pages("/api/recipe/?query=" + planner.urllib.parse.quote(q)) if all(w in x["name"].lower() for w in words)] if words else []
+    return [{"recipe": x["id"], "name": x["name"]} for x in sorted(hits, key=lambda x: (len(x["name"]), x["name"]))[:8]]

@@ -23,8 +23,15 @@ class Fake:
             if method == "PATCH":
                 r["keywords"] = body["keywords"]
             return r
+        if parts[0] == "meal-type":
+            return {"name": body["name"]}
         if method == "DELETE":
             return self.plan.pop(int(parts[1])) and None
+        if method == "GET":
+            return dict(self.plan[int(parts[1])])
+        if method == "PATCH":
+            self.plan[int(parts[1])].update(body)
+            return self.plan[int(parts[1])]
         self.next += 1
         self.plan[self.next] = {"id": self.next, **body}
         return self.plan[self.next]
@@ -107,6 +114,61 @@ class Week(unittest.TestCase):
         for which, words in (("yes", ["would cook"]), ("no", ["would not cook"]), (None, [])):
             week.mark(CFG, self.ask(recipe=1, mark=which))
             self.assertEqual([k["name"] for k in self.t.recipes[1]["keywords"]], ["Kids favorite"] + words)
+
+
+class Grid(Week):
+    """The week as a grid: move, add, note, remove, undo and three suggestions."""
+    def cell(self, shown):
+        return {e["id"]: (e["date"], e["meal"], e["name"], e["note"]) for e in shown["entries"]}
+
+    def day(self, n):
+        return (START + dt.timedelta(days=n)).isoformat()
+
+    def test_text_and_recipes_are_added_moved_noted_removed_and_each_can_be_undone(self):
+        added = week.add(CFG, self.ask(date=self.day(0), meal="breakfast", title="Leftovers?"))
+        self.assertEqual(list(self.cell(added).values()), [(self.day(0), "breakfast", "Leftovers?", "")])
+        meal = week.add(CFG, self.ask(date=self.day(1), meal="dinner", recipe=1, note="no onions"))
+        one = max(self.cell(meal))
+        self.assertEqual(self.cell(meal)[one], (self.day(1), "dinner", "chicken 1", "no onions"))
+        self.assertIn("To buy: chicken", self.t.plan[one]["note"])
+        moved = week.move(CFG, self.ask(id=one, date=self.day(3), meal="lunch"))
+        self.assertEqual(self.cell(moved)[one], (self.day(3), "lunch", "chicken 1", "no onions"))
+        back = week.undo(CFG, self.ask(undo=moved["undo"]))
+        self.assertEqual(self.cell(back)[one], (self.day(1), "dinner", "chicken 1", "no onions"))
+        noted = week.change(CFG, self.ask(id=one, note="[planner] Side: rice 9 g"))
+        self.assertEqual(self.cell(noted)[one][3], "Side: rice 9 g")
+        self.assertEqual(planner.side_of(self.t.plan[one]["note"]), {"potato": 400})  # the user's words do not steer the planner
+        gone = week.remove(CFG, self.ask(id=one))
+        self.assertNotIn(one, self.cell(gone))
+        self.assertIn("chicken 1", [v[2] for v in self.cell(week.undo(CFG, self.ask(undo=gone["undo"]))).values()])
+        with self.assertRaises(week.Refused):
+            week.undo(CFG, self.ask(undo=gone["undo"]))
+        with self.assertRaises(week.Refused):
+            week.add(CFG, self.ask(date=self.day(0), meal="dinner", title=" "))
+
+    def test_a_planner_meal_that_was_moved_stays_when_the_week_is_planned_again(self):
+        self.plan()
+        week.save(CFG, self.ask())
+        first = min(self.t.plan)
+        name = self.t.plan[first]["recipe"]["name"]
+        week.move(CFG, self.ask(id=first, date=self.day(0), meal="lunch"))
+        again = self.plan()
+        self.assertEqual([m["name"] for m in again["plan"] if m["meal"] == "lunch"], [name])
+        self.assertTrue(next(m for m in again["plan"] if m["meal"] == "lunch")["uses"] == [])
+        week.save(CFG, self.ask())
+        self.assertIn(first, self.t.plan)
+
+    def test_three_suggestions_with_the_fewest_purchases_and_others_on_request(self):
+        stock = [{"food": {"name": "tofu"}, "amount": "900", "unit": {"name": "g"}, "expires": "2099-01-01", "note": "",
+                  "created_at": "2026-12-01T10:00:00", "inventory_location": {"is_freezer": False}}]
+        self.t.recipes[5]["steps"][0]["ingredients"].append({"food": {"name": "leek"}, "amount": 1, "unit": None, "note": ""})
+        with mock.patch.object(week, "inventory", lambda: stock):
+            first = week.suggest(CFG, START, START, "dinner", 0)
+            self.assertEqual(len(first["ideas"]), 3)
+            self.assertTrue(all(i["name"].startswith("tofu") and i["buy"] == [] for i in first["ideas"]), first)
+            other = week.suggest(CFG, START, START, "dinner", 1)
+            self.assertFalse({i["recipe"] for i in first["ideas"]} & {i["recipe"] for i in other["ideas"]})
+            self.assertEqual(week.suggest(CFG, START, START, "breakfast", 0)["ideas"], [])
 
 
 if __name__ == "__main__":

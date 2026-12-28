@@ -92,10 +92,11 @@ def all_foods():
 def keep_foods_fresh():
     """Read the list before it gets old, so that no tap has to wait for it."""
     while True:
-        try:
-            read_foods()
-        except Exception as e:  # Tandoor not up yet: all_foods() still reads on demand
-            print("food list:", e, flush=True)
+        for read in (read_foods, planner.all_recipes):
+            try:
+                read()
+            except Exception as e:  # Tandoor not up yet: both are still read on demand
+                print("reading ahead:", e, flush=True)
         time.sleep(540)
 
 
@@ -109,6 +110,7 @@ def name_food(food_id, req):
     db = names.connect()
     db.execute("INSERT OR REPLACE INTO names VALUES (?,?,?)", (food_id, de, en))
     db.commit()
+    planner.CACHE.clear()  # recipes are kept with the foods' old names
 
 
 def view(e, cfg, fulls):
@@ -649,11 +651,35 @@ def saved(req):
     return out
 
 
-WRITES = {"/api/book": book, "/api/add": add, "/api/undo": undo, "/api/cook": cook, "/api/putaway": put_away,
+def grid_write(fn, req):
+    """A change in the week grid. The shopping list follows if it was written for the days that changed."""
+    cfg = config()
+    out = fn(cfg, req)
+    days, recipe = out.pop("days"), out.pop("shop")
+    row = journal().execute("SELECT start FROM shop_week").fetchone()
+    if recipe and row and any(0 <= (dt.date.fromisoformat(d) - dt.date.fromisoformat(row[0])).days < 7 for d in days):
+        try:
+            shopping(cfg)
+        except Exception as err:  # the change stands; "Update shopping list" catches up
+            print("shopping list not updated:", err, flush=True)
+    return out
+
+
+def ask(query):
+    """The read-only questions of the week grid."""
+    q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
+    cfg, start = config(), dt.date.fromisoformat(q["start"])
+    if "meal" in q:
+        return week.suggest(cfg, start, dt.date.fromisoformat(q["date"]), q["meal"], int(q.get("page", 0)))
+    return week.grid(cfg, start)
+
+
+WRITES = {**{f"/api/grid/{f.__name__}": (lambda req, f=f: grid_write(f, req)) for f in (week.move, week.add, week.change, week.remove, week.undo)},
+          "/api/book": book, "/api/add": add, "/api/undo": undo, "/api/cook": cook, "/api/putaway": put_away,
           "/api/delivery/read": read_delivery, "/api/delivery/save": save_delivery,
           "/api/shopping": lambda req: shopping(config(), week.date(req)), "/api/save": saved,
           **{f"/api/{f.__name__}": (lambda req, f=f: f(config(), req)) for f in (week.plan, week.swap, week.discard, week.mark)}}
-FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
+FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/grid.js": ("grid.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
          "/manifest.json": ("manifest.json", "application/manifest+json"), "/icon.png": ("icon.png", "image/png")}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'"
 
@@ -713,6 +739,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.run(lambda: bought(config()))
         if url.path == "/api/foods":
             return self.run(lambda: foods(urllib.parse.parse_qs(url.query).get("q", [""])[0][:64]))
+        if url.path in ("/api/grid", "/api/suggest"):
+            return self.run(lambda: ask(url.query))
+        if url.path == "/api/recipes":
+            return self.run(lambda: week.find(urllib.parse.parse_qs(url.query).get("q", [""])[0][:64]))
         if url.path == "/api/week":
             def shown():
                 start = urllib.parse.parse_qs(url.query).get("start", [""])[0]
