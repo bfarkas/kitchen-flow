@@ -680,7 +680,8 @@ WRITES = {**{f"/api/grid/{f.__name__}": (lambda req, f=f: grid_write(f, req)) fo
           "/api/shopping": lambda req: shopping(config(), week.date(req)), "/api/save": saved,
           **{f"/api/{f.__name__}": (lambda req, f=f: f(config(), req)) for f in (week.plan, week.swap, week.discard, week.mark)}}
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript"), "/grid.js": ("grid.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
-         "/manifest.json": ("manifest.json", "application/manifest+json"), "/icon.png": ("icon.png", "image/png")}
+         "/manifest.json": ("manifest.json", "application/manifest+json"), "/favicon.ico": ("favicon.ico", "image/x-icon"), "/favicon.svg": ("favicon.svg", "image/svg+xml"), "/logo.svg": ("logo.svg", "image/svg+xml"),
+         **{f"/{n}": (n, "image/png") for n in ("apple-touch-icon.png", "icon-192.png", "icon-512.png", "maskable-512.png")}}
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'"
 
 

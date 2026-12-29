@@ -232,10 +232,10 @@ function render() {
   if (grid.drag) return;
   app.querySelectorAll('[data-scroll]').forEach((el) => { scroll[el.dataset.scroll] = [el.scrollTop, el.scrollLeft]; });
   if (!ui.data) {
-    app.innerHTML = `<div class="head"><div><h2>Kitchen</h2><p role="status">${esc(ui.error || 'Loading…')}</p></div></div>${ui.error ? btn('reload', 'Try again', 'btn wide') : ''}`;
+    app.innerHTML = `<div class="head"><div><h2>Kitchen Flow</h2><p role="status">${esc(ui.error || 'Loading…')}</p></div></div>${ui.error ? btn('reload', 'Try again', 'btn wide') : ''}`;
     return;
   }
-  app.innerHTML = `<div class="top"><h1>Kitchen stock</h1>${langBtn()}${btn('openWeek', 'Week plan', 'tool')}${btn('openAway', 'Put away', 'tool')}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
+  app.innerHTML = `<div class="top"><h1><img src="/logo.svg" alt="Kitchen Flow" width="162" height="36"></h1>${langBtn()}${btn('openWeek', 'Week plan', 'tool')}${btn('openAway', 'Put away', 'tool')}${btn('log', 'Recent changes', 'tool')}${btn('openAdd', svg('plus') + 'Add food', 'add')}</div>
     <div class="todays">${todayCards()}</div>
     <main class="cols">${Object.keys(PLACES).map(column).join('')}</main>
     <div aria-live="polite">${ui.sheet ? '' : (ui.error ? `<div class="toast page-toast" role="alert"><p>${esc(ui.error)}</p>${btn('dismiss', svg('x', 20), 'x', 'aria-label="Dismiss"')}</div>` : toast('page-toast'))}</div>
